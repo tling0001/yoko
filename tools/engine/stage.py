@@ -234,7 +234,13 @@ def copy_resources(engine, bundle, pictures, info, slice_name):
     shutil.copytree(storyboard, bundle / storyboard.name)
     if slice_name == "arm64":
         metadata = read_plist(info)
-        metadata["MinimumOSVersion"] = "7.0"
+        # The arm64 bundle uses the compiled launch storyboard for modern
+        # full-screen devices. Keep legacy launch images only in the armv7
+        # bundle, where they preserve iOS 5-7 compatibility. On iPhone X and
+        # later, the old launch-image table can force legacy letterboxing
+        # instead of allowing the safe-area-aware storyboard to take effect.
+        metadata["MinimumOSVersion"] = "8.0"
+        metadata.pop("UILaunchImages", None)
         (bundle / "Info.plist").write_bytes(plistlib.dumps(metadata))
     else:
         shutil.copy2(info, bundle / "Info.plist")
