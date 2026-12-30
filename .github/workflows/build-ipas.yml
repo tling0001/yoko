@@ -17,7 +17,7 @@ on:
       - ".github/workflows/build-ipas.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-ipas-${{ github.ref }}
@@ -81,6 +81,22 @@ jobs:
             unzip -t "$file"
             echo "Built $(basename "$file") ($(du -h "$file" | cut -f1))"
           done
+
+      - name: Create GitHub prerelease and attach IPAs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="build-${GITHUB_RUN_NUMBER}"
+          title="Yoko build ${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" build/packages/*.ipa --clobber
+          else
+            gh release create "$tag" build/packages/*.ipa \\
+              --title "$title" \\
+              --notes "Automated IPA build from commit ${GITHUB_SHA}. See the workflow run for build details." \\
+              --prerelease
+          fi
 
       - name: Upload IPA artifacts
         uses: actions/upload-artifact@v4
