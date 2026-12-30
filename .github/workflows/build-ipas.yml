@@ -2,20 +2,6 @@ name: Build IPAs
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "app/**"
-      - "args/**"
-      - "art/**"
-      - "engine/**"
-      - "meow.toml"
-      - "packaging/**"
-      - "patches/**"
-      - "tools/**"
-      - ".github/workflows/build-ipas.yml"
-
 permissions:
   contents: write
 
