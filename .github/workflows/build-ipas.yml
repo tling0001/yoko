@@ -87,8 +87,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="build-${GITHUB_RUN_NUMBER}"
-          title="Yoko build ${GITHUB_RUN_NUMBER}"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' app/Info.plist)"
+          if [ -z "$version" ]; then
+            echo "Could not read CFBundleShortVersionString from app/Info.plist"
+            exit 1
+          fi
+          tag="v${version}"
+          title="Yoko ${version}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" build/packages/*.ipa --clobber
           else
