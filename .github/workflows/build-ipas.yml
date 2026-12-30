@@ -41,6 +41,11 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/meow" --version
 
+      - name: Install iOS toolchain and SDKs
+        run: |
+          meow setup all
+          meow doctor
+
       - name: Check build environment
         run: |
           python3 --version
