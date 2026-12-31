@@ -176,8 +176,7 @@ private:
     }
     _client = std::make_unique<PageClient>(_page.get(), self);
     // Remove the default blue tap flash from web pages without changing page controls.
-    [_client.get() Send:@"Page.addScriptToEvaluateOnNewDocument" key:@"source"
-        script:@"(function(){var css='html,html *{-webkit-tap-highlight-color:transparent!important}';function add(){var root=document.head||document.documentElement;if(!root)return false;var style=document.createElement('style');style.textContent=css;root.appendChild(style);return true;}if(!add()){var observer=new MutationObserver(function(){if(add())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}})();"];
+    _client->Send(@"Page.addScriptToEvaluateOnNewDocument", @"source", @"(function(){var css='html,html *{-webkit-tap-highlight-color:transparent!important}';function add(){var root=document.head||document.documentElement;if(!root)return false;var style=document.createElement('style');style.textContent=css;root.appendChild(style);return true;}if(!add()){var observer=new MutationObserver(function(){if(add())observer.disconnect();});observer.observe(document,{childList:true,subtree:true});}})();");
     view.frame = self.bounds;
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self addSubview:view];
