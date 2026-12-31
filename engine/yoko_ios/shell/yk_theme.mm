@@ -252,13 +252,16 @@ static UIImage *YKGloss(BOOL dark, YKGlossShape shape) {
 
 - (void)styleSearchButton:(UIButton *)button radius:(CGFloat)radius {
     button.layer.cornerRadius = _classic ? 0 : radius;
-    button.adjustsImageWhenHighlighted = !_classic;
+    button.adjustsImageWhenHighlighted = NO;
     [button setBackgroundImage:_searchField forState:UIControlStateNormal];
+    [button setBackgroundImage:_searchField forState:UIControlStateHighlighted];
     button.backgroundColor = _classic ? (_searchField ? [UIColor clearColor] : _surface) : _surfaceHigh;
     button.titleLabel.shadowOffset = CGSizeMake(0, _dark ? -1 : 1);
     UIColor *shadow = _dark ? [UIColor blackColor] : [UIColor whiteColor];
     [button setTitleShadowColor:_classic ? shadow : nil forState:UIControlStateNormal];
-    [button setTitleColor:_classic ? _text : _secondaryText forState:UIControlStateNormal];
+    UIColor *titleColor = _classic ? _text : _secondaryText;
+    [button setTitleColor:titleColor forState:UIControlStateNormal];
+    [button setTitleColor:titleColor forState:UIControlStateHighlighted];
 }
 
 - (void)styleField:(UITextField *)field radius:(CGFloat)radius {
@@ -274,6 +277,8 @@ static UIImage *YKGloss(BOOL dark, YKGlossShape shape) {
 - (void)styleKey:(UIButton *)button radius:(CGFloat)radius {
     button.layer.cornerRadius = _classic ? 7 : radius;
     [button setBackgroundImage:_key forState:UIControlStateNormal];
+    [button setBackgroundImage:_key forState:UIControlStateHighlighted];
+    button.adjustsImageWhenHighlighted = NO;
     button.titleLabel.shadowOffset = CGSizeMake(0, _dark ? -1 : 1);
     [button setTitleShadowColor:_classic ? (_dark ? [UIColor blackColor] : [UIColor whiteColor]) : nil
                        forState:UIControlStateNormal];
