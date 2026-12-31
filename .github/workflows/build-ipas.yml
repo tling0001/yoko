@@ -2,6 +2,7 @@ name: Build IPAs
 
 on:
   workflow_dispatch:
+
 permissions:
   contents: write
 
@@ -10,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build iOS IPA packages
+  build-armv7:
+    name: Build ARMv7 IPA and app bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -46,26 +47,175 @@ jobs:
           meow setup all
           meow doctor
 
-      - name: Check build environment
-        run: |
-          python3 --version
-          clang --version
-          ninja --version
-
-      - name: Build IPA variants
+      - name: Build ARMv7
         env:
           YOKO_JOBS: "4"
-        run: |
-          meow build yoko-armv7-ipa yoko-arm64-ipa ipa ipa-filza ipa-trollstore
+        run: meow build yoko-armv7-ipa
 
-      - name: Verify IPA outputs
+      - name: Verify ARMv7 output
+        run: |
+          set -euo pipefail
+          test -d build/bundle/armv7/Yoko.app
+          test -s build/bundle/armv7/Yoko.app/Yoko
+          test -s build/packages/Yoko-v*-armv7.ipa
+          unzip -t build/packages/Yoko-v*-armv7.ipa
+
+      - name: Upload ARMv7 bundle and IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: yoko-armv7-${{ github.sha }}
+          path: |
+            build/bundle/armv7/Yoko.app/
+            build/packages/*-armv7.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  build-arm64:
+    name: Build ARM64 IPA and app bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm \
+            curl git ca-certificates tar xz-utils unzip zip \
+            ninja-build pkg-config python3 python3-pip python3-venv \
+            libsqlite3-dev zstd
+
+      - name: Install meow
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/sqmrak/meow/main/install.sh -o /tmp/install-meow.sh
+          bash /tmp/install-meow.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/meow" --version
+
+      - name: Install iOS toolchain and SDKs
+        run: |
+          meow setup all
+          meow doctor
+
+      - name: Build ARM64
+        env:
+          YOKO_JOBS: "4"
+        run: meow build yoko-arm64-ipa
+
+      - name: Verify ARM64 output
+        run: |
+          set -euo pipefail
+          test -d build/bundle/arm64/Yoko.app
+          test -s build/bundle/arm64/Yoko.app/Yoko
+          test -s build/packages/Yoko-v*-arm64.ipa
+          unzip -t build/packages/Yoko-v*-arm64.ipa
+
+      - name: Upload ARM64 bundle and IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: yoko-arm64-${{ github.sha }}
+          path: |
+            build/bundle/arm64/Yoko.app/
+            build/packages/*-arm64.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  package-and-publish:
+    name: Package, verify, and publish all IPAs
+    runs-on: ubuntu-24.04
+    needs:
+      - build-armv7
+      - build-arm64
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download architecture outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: yoko-arm*-${{ github.sha }}
+          merge-multiple: true
+          path: .
+
+      - name: Verify downloaded architecture bundles
+        run: |
+          set -euo pipefail
+          test -s build/bundle/armv7/Yoko.app/Yoko
+          test -s build/bundle/arm64/Yoko.app/Yoko
+          test -s build/packages/Yoko-v*-armv7.ipa
+          test -s build/packages/Yoko-v*-arm64.ipa
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm \
+            curl git ca-certificates tar xz-utils unzip zip \
+            ninja-build pkg-config python3 python3-pip python3-venv \
+            libsqlite3-dev zstd
+
+      - name: Install meow and packaging tools
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/sqmrak/meow/main/install.sh -o /tmp/install-meow.sh
+          bash /tmp/install-meow.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          meow setup all
+          meow doctor
+
+      - name: Assemble universal, Filza, and TrollStore IPAs
+        run: |
+          set -euo pipefail
+          version="$(python3 - <<'PY'
+          import plistlib
+          with open("app/Info.plist", "rb") as stream:
+              print(plistlib.load(stream)["CFBundleShortVersionString"])
+          PY
+          )"
+          if [ -z "$version" ]; then
+            echo "Could not read CFBundleShortVersionString from app/Info.plist"
+            exit 1
+          fi
+
+          lipo="$(find "$HOME" -path '*/toolchain/linux/iphone/bin/lipo' -print -quit)"
+          ldid="$(find "$HOME" -path '*/toolchain/linux/iphone/bin/ldid' -print -quit)"
+          if [ -z "$lipo" ] || [ -z "$ldid" ]; then
+            echo "Could not locate the lipo and ldid tools installed by meow setup"
+            exit 1
+          fi
+
+          mkdir -p build/packages
+          YOKO_LIPO="$lipo" YOKO_LDID="$ldid" \
+            python3 -B tools/engine/installer.py universal build/bundle \
+            "build/packages/Yoko-v${version}-universal.ipa" "$lipo" "$ldid"
+          YOKO_LIPO="$lipo" YOKO_LDID="$ldid" \
+            python3 -B tools/engine/installer.py filza build/bundle \
+            "build/packages/Yoko-v${version}-filza.ipa" "$lipo" "$ldid"
+          YOKO_LIPO="$lipo" YOKO_LDID="$ldid" \
+            python3 -B tools/engine/installer.py trollstore build/bundle \
+            "build/packages/Yoko-v${version}-trollstore.ipa" "$lipo" "$ldid"
+
+      - name: Verify all five IPA outputs
         run: |
           set -euo pipefail
           shopt -s nullglob
           files=(build/packages/*.ipa)
           if [ "${#files[@]}" -ne 5 ]; then
             echo "Expected five IPA files; found ${#files[@]}"
-            printf '%s\n' "${files[@]}"
+            printf '%s\\n' "${files[@]}"
             exit 1
           fi
           for file in "${files[@]}"; do
@@ -73,28 +223,30 @@ jobs:
             echo "Built $(basename "$file") ($(du -h "$file" | cut -f1))"
           done
 
-      - name: Create GitHub prerelease and attach IPAs
+      - name: Create or update GitHub prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' app/Info.plist)"
-          if [ -z "$version" ]; then
-            echo "Could not read CFBundleShortVersionString from app/Info.plist"
-            exit 1
-          fi
+          version="$(python3 - <<'PY'
+          import plistlib
+          with open("app/Info.plist", "rb") as stream:
+              print(plistlib.load(stream)["CFBundleShortVersionString"])
+          PY
+          )"
           tag="v${version}"
           title="Yoko ${version}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" build/packages/*.ipa --clobber
+            gh release edit "$tag" --title "$title" --prerelease
           else
-            gh release create "$tag" build/packages/*.ipa \\
-              --title "$title" \\
-              --notes "Automated IPA build from commit ${GITHUB_SHA}. See the workflow run for build details." \\
+            gh release create "$tag" build/packages/*.ipa \
+              --title "$title" \
+              --notes "Automated IPA build from commit ${GITHUB_SHA}. See the workflow run for build details." \
               --prerelease
           fi
 
-      - name: Upload IPA artifacts
+      - name: Upload final IPA artifacts
         uses: actions/upload-artifact@v4
         with:
           name: yoko-ipas-${{ github.sha }}
