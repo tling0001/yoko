@@ -2,17 +2,6 @@ name: Build IPAs
 
 on:
   workflow_dispatch:
-    inputs:
-      runner:
-        description: >-
-          Use a self-hosted Linux x64 runner to allow builds longer than the
-          six-hour GitHub-hosted runner limit.
-        type: choice
-        options:
-          - self-hosted
-          - ubuntu-24.04
-        default: self-hosted
-        required: true
 
 permissions:
   contents: write
@@ -24,8 +13,8 @@ concurrency:
 jobs:
   build-armv7:
     name: Build ARMv7 IPA and app bundle
-    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","x64"]') || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.runner == 'self-hosted' && 1440 || 360 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -33,7 +22,6 @@ jobs:
           fetch-depth: 1
 
       - name: Free runner disk space
-        if: inputs.runner == 'ubuntu-24.04'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
@@ -61,7 +49,7 @@ jobs:
 
       - name: Build ARMv7
         env:
-          YOKO_JOBS: "4"
+          YOKO_JOBS: "6"
         run: meow build yoko-armv7-ipa
 
       - name: Verify ARMv7 output
@@ -85,8 +73,8 @@ jobs:
 
   build-arm64:
     name: Build ARM64 IPA and app bundle
-    runs-on: ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted","linux","x64"]') || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.runner == 'self-hosted' && 1440 || 360 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -94,7 +82,6 @@ jobs:
           fetch-depth: 1
 
       - name: Free runner disk space
-        if: inputs.runner == 'ubuntu-24.04'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
@@ -122,7 +109,7 @@ jobs:
 
       - name: Build ARM64
         env:
-          YOKO_JOBS: "4"
+          YOKO_JOBS: "6"
         run: meow build yoko-arm64-ipa
 
       - name: Verify ARM64 output

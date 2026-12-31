@@ -63,12 +63,12 @@ the arm64 deb has a separate signing stage. see [packages](packages.md).
 
 ## GitHub Actions
 
-The `Build IPAs` workflow offers a `self-hosted` runner option because each
-Chromium slice can exceed GitHub-hosted runners' six-hour job limit. Configure
-a repository self-hosted runner with the `linux` and `x64` labels, `sudo`
-access, and enough free disk space, then select `self-hosted` when dispatching
-the workflow. Those build jobs have a 24-hour timeout. The `ubuntu-24.04`
-option remains available for builds that fit within six hours.
+The `Build IPAs` workflow builds both slices in parallel on `ubuntu-24.04`.
+GitHub-hosted jobs have a six-hour limit, so the workflow uses six Ninja jobs
+per slice to improve the chance of finishing within that limit. If a slice
+still exceeds six hours, it requires a self-hosted runner or another build
+environment; splitting the workflow into fresh hosted jobs would lose the
+large Chromium build tree between jobs.
 
 ## variables
 
