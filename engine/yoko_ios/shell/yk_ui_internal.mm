@@ -536,9 +536,7 @@ void YKEnter(UIView *view, CGFloat offset) {
         UIColor *ink = checked ? theme.accentText : (cancel ? theme.accent : theme.text);
         UIColor *titleColor = destructive && !cancel ? theme.danger : ink;
         button.tintColor = ink;
-        button.adjustsImageWhenHighlighted = NO;
         [button setTitleColor:titleColor forState:UIControlStateNormal];
-        [button setTitleColor:titleColor forState:UIControlStateHighlighted];
         NSString *dismiss = actions.count ? YKText(@"Cancel") : YKText(@"Done");
         id action = cancel ? dismiss : [actions objectAtIndex:i];
         NSDictionary *item = [action isKindOfClass:[NSDictionary class]] ? action : nil;
@@ -558,7 +556,6 @@ void YKEnter(UIView *view, CGFloat offset) {
             button.imageView.contentMode = UIViewContentModeScaleAspectFit;
             if ([image isKindOfClass:[UIImage class]]) {
                 [button setImage:image forState:UIControlStateNormal];
-                [button setImage:image forState:UIControlStateHighlighted];
             }
         }
         if (save) {
