@@ -61,6 +61,15 @@ meow build yoko-armv7-ipa
 the version comes from `app/Info.plist` and the two control files.
 the arm64 deb has a separate signing stage. see [packages](packages.md).
 
+## GitHub Actions
+
+The `Build IPAs` workflow offers a `self-hosted` runner option because each
+Chromium slice can exceed GitHub-hosted runners' six-hour job limit. Configure
+a repository self-hosted runner with the `linux` and `x64` labels, `sudo`
+access, and enough free disk space, then select `self-hosted` when dispatching
+the workflow. Those build jobs have a 24-hour timeout. The `ubuntu-24.04`
+option remains available for builds that fit within six hours.
+
 ## variables
 
 the defaults are under `build/engine`; every root can be moved:
