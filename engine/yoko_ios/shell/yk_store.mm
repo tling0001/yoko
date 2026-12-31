@@ -252,7 +252,12 @@ NSString *StringFromC(const char *text) {
 
 - (YKThemeStyle)theme {
     BOOL classic = self.isClassic;
-    NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:classic ? @"YKClassicTheme" : @"YKTheme"];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *key = classic ? @"YKClassicTheme" : @"YKTheme";
+    id saved = [defaults objectForKey:key];
+    if (!saved)
+        return classic ? YKThemeLight : YKThemeSystem;
+    NSInteger value = [saved integerValue];
     return yk_theme_allowed(classic, value) ? (YKThemeStyle)value : YKThemeLight;
 }
 
