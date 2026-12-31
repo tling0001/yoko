@@ -83,9 +83,10 @@ bool Exists(const std::string &path) {
 bool MakeDirectory(const std::string &path, mode_t mode) {
     if (path.empty())
         return false;
-    if (mkdir(path.c_str(), mode) == 0)
-        return true;
-    return errno == EEXIST;
+    if (mkdir(path.c_str(), mode) != 0 && errno != EEXIST)
+        return false;
+    struct stat info;
+    return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
 bool MakeOneLevel(const std::string &path) {
@@ -126,9 +127,19 @@ bool InstalledInApplications(const std::string &exe) {
 std::string DataDirectory(const std::string &exe, const std::string &home) {
     if (home.empty())
         return "/tmp/yoko";
-    if (InstalledInApplications(exe))
-        return home + "/Library/Yoko";
-    return home + "/Documents/Yoko";
+
+    // Keep using an existing profile when the app is moved between install
+    // locations. Older builds used Library/Yoko for Applications installs
+    // and Documents/Yoko for other installs; changing that path loses cookies,
+    // site storage, and the browser's SQLite data.
+    const std::string library = home + "/Library/Yoko";
+    const std::string documents = home + "/Documents/Yoko";
+    if (Exists(library))
+        return library;
+    if (Exists(documents))
+        return documents;
+
+    return InstalledInApplications(exe) ? library : documents;
 }
 
 std::string CacheDirectory(const std::string &home) {
@@ -334,9 +345,12 @@ int YokoRun(int argc, char **argv, bool interpreter_only, YokoEntry entry) {
     std::string home = HomeDirectory();
     std::string data = DataDirectory(exe, home);
     std::string cache = CacheDirectory(home);
-    MakeOneLevel(data);
-    MakeOneLevel(cache);
-    MakeOneLevel(data + "/profile");
+    if (!MakeOneLevel(data) || !MakeOneLevel(cache) ||
+        !MakeOneLevel(data + "/profile")) {
+        fprintf(stderr, "yoko: persistent storage directories are unavailable; refusing to start with a temporary profile\n");
+        return 1;
+    }
+    fprintf(stderr, "yoko: persistent data directory %s\n", data.c_str());
     if (setenv("YOKO_DATA", data.c_str(), 1) != 0) {
         perror("yoko: YOKO_DATA");
         return 1;
