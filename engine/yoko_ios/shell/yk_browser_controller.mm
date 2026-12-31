@@ -1423,6 +1423,16 @@ static BOOL useHostWindow;
     [self layoutInterface];
 }
 
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (@available(iOS 13.0, *)) {
+        if ([YKStore shared].theme == YKThemeSystem &&
+            (!previousTraitCollection ||
+             self.traitCollection.userInterfaceStyle != previousTraitCollection.userInterfaceStyle))
+            [self applyTheme];
+    }
+}
+
 - (BOOL)shouldAutorotate {
     return YES;
 }
@@ -1880,7 +1890,9 @@ static BOOL useHostWindow;
     _theme = [[YKTheme themeWithoutHistory:_selected.withoutHistory] retain];
     if ([_window respondsToSelector:@selector(setOverrideUserInterfaceStyle:)]) {
         if (@available(iOS 13, *))
-            _window.overrideUserInterfaceStyle = _theme.isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+            _window.overrideUserInterfaceStyle = _theme.style == YKThemeSystem
+                ? UIUserInterfaceStyleUnspecified
+                : (_theme.isDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight);
     }
     _window.backgroundColor = _theme.background;
     _content.backgroundColor = _theme.background;
