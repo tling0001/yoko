@@ -150,8 +150,15 @@ static UIImage *YKGloss(BOOL dark, YKGlossShape shape) {
     if (!theme)
         return nil;
     YKThemeStyle style = quiet ? YKThemeDark : [YKStore shared].theme;
+    BOOL dark = style == YKThemeDark || style == YKThemeBlack;
+    if (style == YKThemeSystem) {
+        if (@available(iOS 13.0, *))
+            dark = [UIScreen mainScreen].traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        else
+            dark = NO;
+    }
     theme->_style = style;
-    theme->_dark = style != YKThemeLight;
+    theme->_dark = dark;
     theme->_classic = [YKStore shared].isClassic;
     if (theme.isClassic) {
         BOOL dark = theme.isDark;
@@ -173,7 +180,7 @@ static UIImage *YKGloss(BOOL dark, YKGlossShape shape) {
         theme->_pinstripes = [YKPinstripes(dark) retain];
         theme->_searchField = [(dark ? YKDarkSearchWell() : theme->_field) retain];
         theme->_bar = [(dark ? YKGloss(YES, YKGlossBar) : [UIImage imageNamed:@"classic-bar"]) retain];
-    } else if (style == YKThemeLight) {
+    } else if (!theme->_dark) {
         theme->_background = [YKColor(0xf8fafd) retain];
         theme->_surface = [YKColor(0xffffff) retain];
         theme->_surfaceHigh = [YKColor(0xe9eef6) retain];
