@@ -1,0 +1,139 @@
+name: Build IPA slice
+
+on:
+  workflow_call:
+    inputs:
+      slice:
+        type: string
+        required: true
+      phase:
+        type: number
+        required: true
+      previous_phase:
+        type: number
+        default: 0
+      final_phase:
+        type: boolean
+        default: false
+    outputs:
+      complete:
+        description: Whether this architecture's IPA was built
+        value: ${{ jobs.build.outputs.complete }}
+
+jobs:
+  build:
+    name: ${{ inputs.slice }} checkpoint ${{ inputs.phase }}/6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      complete: ${{ steps.compile.outputs.complete }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm \
+            curl git ca-certificates tar xz-utils unzip zip \
+            ninja-build pkg-config python3 python3-pip python3-venv \
+            libsqlite3-dev zstd
+
+      - name: Install meow
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/sqmrak/meow/main/install.sh -o /tmp/install-meow.sh
+          bash /tmp/install-meow.sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/meow" --version
+
+      - name: Install iOS toolchain, SDKs, and Chromium source
+        run: |
+          meow setup all
+          meow build engine-prepare
+
+      - name: Restore previous Ninja checkpoint
+        id: restore
+        if: inputs.phase > 1
+        uses: actions/cache/restore@v4
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: 60
+        with:
+          path: |
+            build/engine/chromium/out/yoko-${{ inputs.slice }}
+            build/bundle/${{ inputs.slice }}/Yoko.app
+            build/packages/Yoko-v*-${{ inputs.slice }}.ipa
+          key: yoko-${{ inputs.slice }}-${{ github.sha }}-${{ github.run_id }}-phase-${{ inputs.previous_phase }}
+
+      - name: Require the previous checkpoint
+        if: inputs.phase > 1 && steps.restore.outputs.cache-hit != 'true'
+        run: |
+          echo "Could not restore the previous Ninja checkpoint for ${{ inputs.slice }}."
+          exit 1
+
+      - name: Build or resume IPA
+        id: compile
+        env:
+          YOKO_JOBS: "6"
+          SLICE: ${{ inputs.slice }}
+        run: |
+          set -euo pipefail
+          target="yoko-${SLICE}-ipa"
+          set +e
+          timeout --signal=TERM --kill-after=60s 4h45m meow build "$target"
+          status=$?
+          set -e
+
+          if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
+            exit "$status"
+          fi
+
+          shopt -s nullglob
+          ipas=(build/packages/Yoko-v*-"${SLICE}".ipa)
+          if test -s "build/bundle/${SLICE}/Yoko.app/Yoko" &&
+            [ "${#ipas[@]}" -eq 1 ] &&
+            test -s "${ipas[0]}"; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+            echo "The ${SLICE} IPA build completed."
+          else
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            echo "Checkpointing ${SLICE}; Ninja will resume in the next job."
+          fi
+
+          du -sh "build/engine/chromium/out/yoko-${SLICE}"
+
+      - name: Save Ninja checkpoint
+        if: steps.compile.outcome == 'success' && steps.compile.outputs.complete != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/engine/chromium/out/yoko-${{ inputs.slice }}
+            build/bundle/${{ inputs.slice }}/Yoko.app
+            build/packages/Yoko-v*-${{ inputs.slice }}.ipa
+          key: yoko-${{ inputs.slice }}-${{ github.sha }}-${{ github.run_id }}-phase-${{ inputs.phase }}
+
+      - name: Upload completed architecture outputs
+        if: steps.compile.outputs.complete == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: yoko-${{ inputs.slice }}-${{ github.sha }}-phase${{ inputs.phase }}
+          path: |
+            build/bundle/${{ inputs.slice }}/Yoko.app/
+            build/packages/*-${{ inputs.slice }}.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - name: Fail if all six checkpoints were exhausted
+        if: inputs.final_phase && steps.compile.outputs.complete != 'true'
+        run: |
+          echo "The ${{ inputs.slice }} build is still incomplete after six checkpoints."
+          echo "The saved output directory may be too large for GitHub Actions cache."
+          exit 1
