@@ -5,6 +5,7 @@ typedef enum {
     YKThemeLight = 0,
     YKThemeDark = 1,
     YKThemeBlack = 2,
+    YKThemeSystem = 3,
 } YKThemeStyle;
 
 static inline int yk_classic_available(long major) {
@@ -12,7 +13,7 @@ static inline int yk_classic_available(long major) {
 }
 
 static inline int yk_theme_allowed(int classic, long value) {
-    return value >= YKThemeLight && value <= (classic ? YKThemeDark : YKThemeBlack);
+    return value >= YKThemeLight && value <= (classic ? YKThemeDark : YKThemeSystem);
 }
 
 #endif
