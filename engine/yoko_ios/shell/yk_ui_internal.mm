@@ -534,7 +534,11 @@ void YKEnter(UIView *view, CGFloat offset) {
         button.layer.cornerRadius = 17;
         button.backgroundColor = checked ? theme.accent : theme.surfaceHigh;
         UIColor *ink = checked ? theme.accentText : (cancel ? theme.accent : theme.text);
-        [button setTitleColor:destructive && !cancel ? theme.danger : ink forState:UIControlStateNormal];
+        UIColor *titleColor = destructive && !cancel ? theme.danger : ink;
+        button.tintColor = ink;
+        button.adjustsImageWhenHighlighted = NO;
+        [button setTitleColor:titleColor forState:UIControlStateNormal];
+        [button setTitleColor:titleColor forState:UIControlStateHighlighted];
         NSString *dismiss = actions.count ? YKText(@"Cancel") : YKText(@"Done");
         id action = cancel ? dismiss : [actions objectAtIndex:i];
         NSDictionary *item = [action isKindOfClass:[NSDictionary class]] ? action : nil;
@@ -552,8 +556,10 @@ void YKEnter(UIView *view, CGFloat offset) {
             if (!image && [item objectForKey:@"icon"])
                 image = YKProviderLogo([item objectForKey:@"icon"], theme.isClassic);
             button.imageView.contentMode = UIViewContentModeScaleAspectFit;
-            if ([image isKindOfClass:[UIImage class]])
+            if ([image isKindOfClass:[UIImage class]]) {
                 [button setImage:image forState:UIControlStateNormal];
+                [button setImage:image forState:UIControlStateHighlighted];
+            }
         }
         if (save) {
             button.layer.cornerRadius = 22;
