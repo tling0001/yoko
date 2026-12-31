@@ -63,12 +63,14 @@ the arm64 deb has a separate signing stage. see [packages](packages.md).
 
 ## GitHub Actions
 
-The `Build IPAs` workflow builds both slices in parallel on `ubuntu-24.04`.
-GitHub-hosted jobs have a six-hour limit, so the workflow uses six Ninja jobs
-per slice to improve the chance of finishing within that limit. If a slice
-still exceeds six hours, it requires a self-hosted runner or another build
-environment; splitting the workflow into fresh hosted jobs would lose the
-large Chromium build tree between jobs.
+The `Build IPAs` workflow builds each slice on `ubuntu-24.04`, with up to six
+sequential 4-hour-45-minute checkpoints per slice. Between checkpoints,
+GitHub Actions cache carries that slice's Ninja output directory so the next
+fresh runner resumes the incremental build instead of starting over. The
+slices run sequentially to avoid competing for the repository's 10 GB Actions
+cache allowance. A missing or oversized checkpoint stops the pipeline rather
+than silently restarting a full build. Completed slices publish their bundle
+and IPA artifacts for the packaging job.
 
 ## variables
 
