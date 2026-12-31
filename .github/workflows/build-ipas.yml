@@ -215,7 +215,7 @@ jobs:
           files=(build/packages/*.ipa)
           if [ "${#files[@]}" -ne 5 ]; then
             echo "Expected five IPA files; found ${#files[@]}"
-            printf '%s\\n' "${files[@]}"
+            printf '%s\n' "${files[@]}"
             exit 1
           fi
           for file in "${files[@]}"; do
