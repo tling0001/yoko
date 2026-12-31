@@ -468,6 +468,7 @@ static void YKChangeAppearance(UIView *host, CGPoint center, void (^apply)(void)
 
 - (NSString *)themeName {
     switch ([YKStore shared].theme) {
+    case YKThemeSystem: return YKText(@"System");
     case YKThemeDark: return YKText(@"Dark");
     case YKThemeBlack: return YKText(@"Black");
     default: return YKText(@"Light");
@@ -946,9 +947,10 @@ static void YKChangeAppearance(UIView *host, CGPoint center, void (^apply)(void)
             choices = @[YKText(@"Modern"), classic];
             selected = store.isClassic ? 1 : 0;
         } else if ([key isEqualToString:@"theme"]) {
-            choices = store.isClassic ? @[YKText(@"Light"), YKText(@"Dark")]
-                                      : @[YKText(@"Light"), YKText(@"Dark"), YKText(@"Black")];
-            selected = store.theme;
+            choices = store.isClassic
+                ? @[YKText(@"Light"), YKText(@"Dark")]
+                : @[YKText(@"System"), YKText(@"Light"), YKText(@"Dark"), YKText(@"Black")];
+            selected = store.isClassic ? store.theme : (store.theme == YKThemeSystem ? 0 : store.theme + 1);
         }
         if (!choices)
             return;
@@ -981,7 +983,8 @@ static void YKChangeAppearance(UIView *host, CGPoint center, void (^apply)(void)
                     if (design)
                         store.classic = value == 1;
                     else
-                        store.theme = (YKThemeStyle)value;
+                        store.theme = store.isClassic ? (YKThemeStyle)value
+                                                      : (value == 0 ? YKThemeSystem : (YKThemeStyle)(value - 1));
                     [self.browser applyTheme];
                     [self reloadRows];
                 });
