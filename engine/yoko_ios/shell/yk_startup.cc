@@ -124,16 +124,39 @@ bool InstalledInApplications(const std::string &exe) {
            StartsWith(exe, "/var/stash/Applications/");
 }
 
+time_t PersistentDataTime(const std::string &directory) {
+    const std::string paths[] = {
+        directory + "/yoko.sqlite3",
+        directory + "/profile/Default/Cookies",
+        directory + "/profile/Default/Network/Cookies",
+    };
+    time_t newest = 0;
+    for (const auto &path : paths) {
+        struct stat info;
+        if (stat(path.c_str(), &info) == 0 && info.st_mtime > newest)
+            newest = info.st_mtime;
+    }
+    return newest;
+}
+
 std::string DataDirectory(const std::string &exe, const std::string &home) {
     if (home.empty())
         return "/tmp/yoko";
 
-    // Keep using an existing profile when the app is moved between install
+    // Keep using the existing profile when the app is moved between install
     // locations. Older builds used Library/Yoko for Applications installs
     // and Documents/Yoko for other installs; changing that path loses cookies,
     // site storage, and the browser's SQLite data.
     const std::string library = home + "/Library/Yoko";
     const std::string documents = home + "/Documents/Yoko";
+    const time_t library_data = PersistentDataTime(library);
+    const time_t documents_data = PersistentDataTime(documents);
+    if (library_data || documents_data) {
+        if (library_data > documents_data)
+            return library;
+        if (documents_data > library_data)
+            return documents;
+    }
     if (Exists(library))
         return library;
     if (Exists(documents))
