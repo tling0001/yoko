@@ -49,7 +49,7 @@ jobs:
 
       - name: Build ARMv7
         env:
-          YOKO_JOBS: "4"
+          YOKO_JOBS: "6"
         run: meow build yoko-armv7-ipa
 
       - name: Verify ARMv7 output
@@ -109,7 +109,7 @@ jobs:
 
       - name: Build ARM64
         env:
-          YOKO_JOBS: "4"
+          YOKO_JOBS: "6"
         run: meow build yoko-arm64-ipa
 
       - name: Verify ARM64 output

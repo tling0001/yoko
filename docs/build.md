@@ -61,6 +61,15 @@ meow build yoko-armv7-ipa
 the version comes from `app/Info.plist` and the two control files.
 the arm64 deb has a separate signing stage. see [packages](packages.md).
 
+## GitHub Actions
+
+The `Build IPAs` workflow builds both slices in parallel on `ubuntu-24.04`.
+GitHub-hosted jobs have a six-hour limit, so the workflow uses six Ninja jobs
+per slice to improve the chance of finishing within that limit. If a slice
+still exceeds six hours, it requires a self-hosted runner or another build
+environment; splitting the workflow into fresh hosted jobs would lose the
+large Chromium build tree between jobs.
+
 ## variables
 
 the defaults are under `build/engine`; every root can be moved:
