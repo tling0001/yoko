@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           target="yoko-${SLICE}-ipa"
           set +e
-          timeout --signal=TERM --kill-after=60s 4h45m meow build "$target"
+          timeout --signal=TERM --kill-after=60s 285m meow build "$target"
           status=$?
           set -e
 
