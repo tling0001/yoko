@@ -60,7 +60,7 @@ stay under `build/engine/` by default.
 
 ## libyoko
 
-[download the SDK for armv7 and arm64](https://github.com/sqmrak/yoko/releases/download/v1.4.0-stable/Yoko-v1.4.0-stable-sdk.zip). the zip includes
+[download the SDK for armv7 and arm64](https://github.com/sqmrak/yoko/releases/download/v1.5.0-stable/Yoko-v1.5.0-stable-sdk.zip). the zip includes
 `YKWebView.h`, the universal library, engine data and the C archive.
 
 `meow build web-armv7 web-arm64` builds [YKWebView](docs/webview.md), a

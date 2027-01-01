@@ -15,6 +15,8 @@ inline std::atomic<unsigned> jit_state{0};
 inline std::atomic<bool> measuring{false};
 inline std::atomic<unsigned> micros[PhaseCount] = {};
 inline std::atomic<unsigned> collections{0};
+inline std::atomic<unsigned> video_frames{0};
+inline std::atomic<unsigned> video_drops{0};
 
 inline void RecordCode(Tier tier) {
     compiled[tier].fetch_add(1, std::memory_order_relaxed);

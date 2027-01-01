@@ -124,6 +124,9 @@ yk_status yk_store_site_list(yk_store *store, yk_site_key key,
 
 /* bookmarks first, then history by visits and time; urls are deduplicated and
    an empty query matches every page */
+typedef int (*yk_cancel_check)(void *context);
+yk_status yk_store_suggest_until(yk_store *store, const char *query, size_t limit,
+                                 yk_pages *out, yk_cancel_check cancelled, void *context);
 yk_status yk_store_suggest(yk_store *store, const char *query, size_t limit,
                            yk_pages *out);
 

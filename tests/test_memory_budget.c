@@ -4,6 +4,18 @@
 #include <string.h>
 
 int main(void) {
+    assert(yk_pool_pressure(0, YK_POOL_NORMAL) == YK_POOL_CRITICAL);
+    assert(yk_pool_pressure(16, YK_POOL_MODERATE) == YK_POOL_CRITICAL);
+    assert(yk_pool_pressure(23, YK_POOL_CRITICAL) == YK_POOL_CRITICAL);
+    assert(yk_pool_pressure(24, YK_POOL_CRITICAL) == YK_POOL_MODERATE);
+    assert(yk_pool_pressure(32, YK_POOL_NORMAL) == YK_POOL_MODERATE);
+    assert(yk_pool_pressure(33, YK_POOL_NORMAL) == YK_POOL_NORMAL);
+    assert(yk_pool_pressure(47, YK_POOL_MODERATE) == YK_POOL_MODERATE);
+    assert(yk_pool_pressure(48, YK_POOL_CRITICAL) == YK_POOL_NORMAL);
+    assert(!yk_keep_recent_page(1024ULL << 20, 512, 128));
+    assert(!yk_keep_recent_page(3072ULL << 20, 256, 128));
+    assert(!yk_keep_recent_page(3072ULL << 20, 512, 127));
+    assert(yk_keep_recent_page(3072ULL << 20, 512, 128));
     unsigned superpage = 2u << 20;
     unsigned aligned = 0x308000u + superpage - 4096u;
     assert(2 * superpage < aligned);
@@ -37,6 +49,10 @@ int main(void) {
     assert(budget.gpu_cache_kb == 1024);
     budget = yk_arm64_page_budget(3778ULL << 20, 4, 512);
     assert(!budget.low_end && budget.gpu_mb == 144 && budget.raster_threads == 2);
+    assert(yk_arm64_page_budget(2048ULL << 20, 3, 512).raster_threads == 2);
+    assert(yk_arm64_page_budget(2048ULL << 20, 3, 256).raster_threads == 1);
+    assert(yk_arm64_page_budget(1024ULL << 20, 3, 512).raster_threads == 1);
+    assert(yk_arm64_page_budget(2048ULL << 20, 2, 512).raster_threads == 1);
     assert(!yk_small_address_space(0));
     assert(yk_small_address_space(504ULL << 20));
     assert(!yk_small_address_space(768ULL << 20));
@@ -46,7 +62,8 @@ int main(void) {
     assert(strstr(flags, "--no-optimize-for-size --max-semi-space-size=2"));
     assert(strstr(flags, "--flush-baseline-code --bytecode-old-age=3"));
     assert(strstr(flags, "--concurrent-maglev-max-threads=1"));
-    assert(strstr(flags, "--invocation-count-for-turbofan=3000"));
+    assert(strstr(flags, "--invocation-count-for-maglev=100"));
+    assert(strstr(flags, "--invocation-count-for-turbofan=1200"));
     assert(strstr(flags, "--concurrent-turbofan-max-threads=1"));
     assert(strstr(flags, "--baseline-batch-compilation-threshold=2048"));
     assert(!strstr(flags, "--no-concurrent-recompilation"));
@@ -63,19 +80,22 @@ int main(void) {
     assert(!strstr(flags, "invocation-count"));
     assert(!yk_large_heap((1536ULL << 20) - 1));
     assert(yk_large_heap(1536ULL << 20));
-    assert(!*yk_arm64_v8_flags(0, 4));
-    assert(!*yk_arm64_v8_flags((768ULL << 20) - 1, 2));
-    assert(strstr(yk_arm64_v8_flags(768ULL << 20, 2), "max-semi-space-size=4"));
-    flags = yk_arm64_v8_flags(1536ULL << 20, 2);
+    assert(!*yk_arm64_v8_flags(0, 4, 512));
+    assert(!*yk_arm64_v8_flags((768ULL << 20) - 1, 2, 512));
+    assert(strstr(yk_arm64_v8_flags(768ULL << 20, 2, 512), "max-semi-space-size=4"));
+    flags = yk_arm64_v8_flags(1536ULL << 20, 2, 512);
     assert(strstr(flags, "max-semi-space-size=4"));
     assert(strstr(flags, "--concurrent-marking-max-worker-num=1"));
     assert(strstr(flags, "--concurrent-recompilation-queue-length=3"));
     assert(strstr(flags, "concurrent-turbofan-max-threads=1"));
-    flags = yk_arm64_v8_flags(1536ULL << 20, 4);
+    flags = yk_arm64_v8_flags(1536ULL << 20, 4, 512);
     assert(strstr(flags, "maglev=180"));
     assert(strstr(flags, "turbofan=2000"));
     assert(!strstr(flags, "max-semi-space-size"));
     assert(strstr(flags, "concurrent-maglev-max-threads=2"));
+    flags = yk_arm64_v8_flags(3072ULL << 20, 6, 256);
+    assert(strstr(flags, "max-semi-space-size=4"));
+    assert(strstr(flags, "concurrent-turbofan-max-threads=1"));
     assert(yk_allow_preview(572));
     assert(yk_allow_preview(863));
     assert(!yk_allow_preview(864));

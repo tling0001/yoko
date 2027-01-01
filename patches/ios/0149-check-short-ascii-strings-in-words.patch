@@ -1,0 +1,35 @@
+diff --git a/v8/src/builtins/builtins-intl-gen.cc b/v8/src/builtins/builtins-intl-gen.cc
+index 00859ec..f0df8d0 100644
+--- a/v8/src/builtins/builtins-intl-gen.cc
++++ b/v8/src/builtins/builtins-intl-gen.cc
+@@ -187,8 +187,29 @@ void IntlBuiltinsAssembler::ToLowerCaseImpl(
+   {
+     const TNode<IntPtrT> src =
+         ReinterpretCast<IntPtrT>(to_direct.PointerToData(&runtime));
++    TVARIABLE(IntPtrT, first_byte, IntPtrConstant(0));
++    Label scalar(this);
++    GotoIf(to_direct.is_external(), &scalar);
++    const TNode<IntPtrT> limit =
++        ChangeInt32ToIntPtr(Word32And(length, Int32Constant(-4)));
+     BuildFastLoop<IntPtrT>(
+-        IntPtrConstant(0), size,
++        IntPtrConstant(0), limit,
++        [&](TNode<IntPtrT> index) {
++          TNode<Uint32T> word = Load<Uint32T>(src, index);
++          // ASCII lanes cannot carry into each other. adding 63 and 37
++          // gives different high bits exactly for bytes from A through Z
++          GotoIf(Word32And(word, Uint32Constant(0x80808080)), &scalar);
++          auto upper = Word32Xor(Int32Add(word, Int32Constant(0x3f3f3f3f)),
++                                 Int32Add(word, Int32Constant(0x25252525)));
++          GotoIf(Word32And(upper, Uint32Constant(0x80808080)), &allocate);
++        },
++        4, LoopUnrollingMode::kNo, IndexAdvanceMode::kPost);
++    first_byte = limit;
++    Goto(&scalar);
++
++    BIND(&scalar);
++    BuildFastLoop<IntPtrT>(
++        first_byte.value(), size,
+         [&](TNode<IntPtrT> index) {
+           TNode<Uint8T> c = Load<Uint8T>(src, index);
+           TNode<Uint8T> lower = Load<Uint8T>(table, ChangeInt32ToIntPtr(c));

@@ -13,7 +13,8 @@ invalidating the callback context. keep that ordering when changing seek,
 flush or teardown.
 
 the converter keeps up to four released IOSurfaces of at most 4 MiB each.
-size, format, color space and usage must match. the release token orders
+low-memory devices keep up to two. size, format, color space and usage
+must match. the release token orders
 the next update. a surface that the compositor still reads cannot serve
 as the next writable frame.
 
@@ -22,6 +23,11 @@ as the next writable frame.
 EAGL can bind 8-bit R and RG planes directly when the context exposes the
 IOSurface selector and supports two-channel textures. this is the
 zero-copy path for those planes. other contexts cannot assume that import.
+before iOS 11, the converter maps 8-bit video-range NV12 planes with a
+read lock. the frame holds the pixel buffer until the last reader releases
+it. the same fallback covers missing IOSurfaces and shared image creation
+failures. a later failure to bind a texture still requires separate handling.
+
 the YUV shader reuses conversion uniforms while the color space stays
 the same.
 

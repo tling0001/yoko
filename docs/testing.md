@@ -91,6 +91,12 @@ on `/armv7-input.html`, lift both fingers together after a pinch. start
 a drag at another point. check that the page follows the new touch and
 the active count returns to zero. repeat after rotating the view.
 
+open `/video-seek.html` and choose a local H.264 file of at least six
+seconds. use a 30 fps clip with keyframes two seconds apart. each round
+issues three seeks and checks the media time of the next frame after
+`seeked`. the median and maximum include waiting for that frame. compare
+the same clip on both devices. a pass does not check color or audio.
+
 play H.264, seek, pause, switch tabs and return. compare colors, audio sync
 and dropped frames before and after fullscreen. repeat with hardware graphics
 disabled. compare Speedometer runs on the same OS, architecture, JIT setting

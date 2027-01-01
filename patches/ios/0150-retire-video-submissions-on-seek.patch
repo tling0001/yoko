@@ -1,0 +1,199 @@
+diff --git a/media/gpu/mac/video_toolbox_decompression_session.cc b/media/gpu/mac/video_toolbox_decompression_session.cc
+--- a/media/gpu/mac/video_toolbox_decompression_session.cc
++++ b/media/gpu/mac/video_toolbox_decompression_session.cc
+@@ -132,13 +132,21 @@
+     return decoder_->task_runner()->PostTask(
+         FROM_HERE, base::BindOnce(
+             [](VideoToolboxDecompressionSessionImpl* session,
+-               Sample frame, uintptr_t tag) {
++               Sample frame, uintptr_t tag, uint32_t generation) {
++              // Retire the context even if a seek overtook this submission.
++              if (generation != session->generation_.load(std::memory_order_relaxed)) {
++                session->OnOutputOnAnyThread(
++                    tag, noErr, kVTDecodeInfo_FrameDropped,
++                    base::apple::ScopedCFTypeRef<CVImageBufferRef>());
++                return;
++              }
+               const OSStatus result = session->SubmitSample(frame.get(), tag);
+               if (result != noErr)
+                 session->OnOutputOnAnyThread(
+                     tag, result, 0, base::apple::ScopedCFTypeRef<CVImageBufferRef>());
+             },
+-            base::Unretained(this), std::move(retained), context));
++            base::Unretained(this), std::move(retained), context,
++            generation_.load(std::memory_order_relaxed)));
+   }
+ #endif
+ 
+diff --git a/media/gpu/mac/video_toolbox_decompression_session.h b/media/gpu/mac/video_toolbox_decompression_session.h
+--- a/media/gpu/mac/video_toolbox_decompression_session.h
++++ b/media/gpu/mac/video_toolbox_decompression_session.h
+@@ -9,6 +9,7 @@
+ #include <VideoToolbox/VideoToolbox.h>
+ 
+ #include <stdint.h>
++#include <atomic>
+ #include <memory>
+ 
+ #include "base/apple/scoped_cftyperef.h"
+@@ -35,6 +36,7 @@
+   virtual bool Create(CMFormatDescriptionRef format,
+                       CFDictionaryRef decoder_config,
+                       CFDictionaryRef image_config) = 0;
++  virtual void CancelPendingSubmissions() {}
+   virtual void Invalidate() = 0;
+   virtual bool IsValid() = 0;
+   virtual bool CanAcceptFormat(CMFormatDescriptionRef format) = 0;
+@@ -63,6 +65,11 @@
+   bool Create(CMFormatDescriptionRef format,
+               CFDictionaryRef decoder_config,
+               CFDictionaryRef image_config) override;
++  void CancelPendingSubmissions() override {
++#if BUILDFLAG(IS_IOS)
++    generation_.fetch_add(1, std::memory_order_relaxed);
++#endif
++  }
+   void Invalidate() override;
+   bool IsValid() override;
+   bool CanAcceptFormat(CMFormatDescriptionRef format) override;
+@@ -87,6 +94,7 @@
+   std::unique_ptr<MediaLog> media_log_;
+   OutputCB output_cb_;
+ #if BUILDFLAG(IS_IOS)
++  std::atomic<uint32_t> generation_{0};
+   std::unique_ptr<base::Thread> decoder_;
+ #endif
+ 
+diff --git a/media/gpu/mac/video_toolbox_decompression_session_manager.mm b/media/gpu/mac/video_toolbox_decompression_session_manager.mm
+--- a/media/gpu/mac/video_toolbox_decompression_session_manager.mm
++++ b/media/gpu/mac/video_toolbox_decompression_session_manager.mm
+@@ -6,6 +6,7 @@
+ 
+ #include <Foundation/Foundation.h>
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ #include "base/apple/bridging.h"
+@@ -81,6 +82,8 @@
+     it.second->discard = true;
+   }
+ 
++  decompression_session_->CancelPendingSubmissions();
++
+   // If we are draining, it means that there was a pending decode with a
+   // different format. Since that was erased, there is no need to drain.
+   draining_ = false;
+@@ -153,7 +156,9 @@
+         active_format_.reset(format, base::scoped_policy::RETAIN);
+       } else {
+         // Destroy the active session so that it can be replaced.
+-        if (!active_decodes_.empty()) {
++        if (std::ranges::any_of(active_decodes_, [](const auto& entry) {
++              return !entry.second->discard;
++            })) {
+           // Wait for the active session to drain before destroying it.
+           draining_ = true;
+           return true;
+@@ -294,23 +299,6 @@
+     return;
+   }
+ 
+-  if (status != noErr) {
+-    OSSTATUS_MEDIA_LOG(ERROR, status, media_log_.get())
+-        << "VTDecompressionOutputCallback";
+-    NotifyError(DecoderStatus::Codes::kPlatformDecodeFailure);
+-    return;
+-  }
+-
+-  if (flags & kVTDecodeInfo_FrameDropped) {
+-    // a dropped frame must never reach the surface converter
+-    image.reset();
+-  } else if (!image || CFGetTypeID(image.get()) != CVPixelBufferGetTypeID()) {
+-    MEDIA_LOG(ERROR, media_log_.get())
+-        << "Decoded image is not a CVPixelBuffer";
+-    NotifyError(DecoderStatus::Codes::kPlatformDecodeFailure);
+-    return;
+-  }
+-
+   auto metadata_it = active_decodes_.find(context);
+   if (metadata_it == active_decodes_.end()) {
+     MEDIA_LOG(ERROR, media_log_.get()) << "Unknown decode context";
+@@ -318,6 +306,26 @@
+     return;
+   }
+ 
++  // A seek retires both the result and the error of an old submission.
++  if (!metadata_it->second->discard) {
++    if (status != noErr) {
++      OSSTATUS_MEDIA_LOG(ERROR, status, media_log_.get())
++          << "VTDecompressionOutputCallback";
++      NotifyError(DecoderStatus::Codes::kPlatformDecodeFailure);
++      return;
++    }
++
++    if (flags & kVTDecodeInfo_FrameDropped) {
++      // a dropped frame must never reach the surface converter
++      image.reset();
++    } else if (!image || CFGetTypeID(image.get()) != CVPixelBufferGetTypeID()) {
++      MEDIA_LOG(ERROR, media_log_.get())
++          << "Decoded image is not a CVPixelBuffer";
++      NotifyError(DecoderStatus::Codes::kPlatformDecodeFailure);
++      return;
++    }
++  }
++
+   std::unique_ptr<VideoToolboxDecodeMetadata> metadata =
+       std::move(metadata_it->second);
+ 
+@@ -326,7 +334,10 @@
+   // If we are draining and the session is now empty, complete the drain. This
+   // happens before output so that we don't need to consider what the output
+   // callback might do synchronously.
+-  if (draining_ && active_decodes_.empty()) {
++  if (draining_ &&
++      std::ranges::none_of(active_decodes_, [](const auto& entry) {
++        return !entry.second->discard;
++      })) {
+     DestroySession();
+     if (!Process()) {
+       NotifyError(DecoderStatus::Codes::kPlatformDecodeFailure);
+diff --git a/media/gpu/mac/video_toolbox_decompression_session_manager_unittest.cc b/media/gpu/mac/video_toolbox_decompression_session_manager_unittest.cc
+--- a/media/gpu/mac/video_toolbox_decompression_session_manager_unittest.cc
++++ b/media/gpu/mac/video_toolbox_decompression_session_manager_unittest.cc
+@@ -272,6 +272,35 @@
+   EXPECT_EQ(decompression_session_->creations, 2ul);
+ }
+ 
++TEST_F(VideoToolboxDecompressionSessionManagerTest, ErrorAfterReset) {
++  auto format = CreateFormat();
++  auto sample = CreateSample(format.get());
++  video_toolbox_.Decode(sample, CreateMetadata(0));
++  video_toolbox_.Reset();
++  video_toolbox_.Decode(sample, CreateMetadata(1));
++  EXPECT_CALL(*this, OnError(_)).Times(0);
++  EXPECT_CALL(*this, OnOutput(_, MetadataEq(1)));
++  decompression_session_->FailDecode();
++  decompression_session_->CompleteDecode();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(video_toolbox_.NumDecodes(), 0ul);
++}
++
++TEST_F(VideoToolboxDecompressionSessionManagerTest, FormatChangeAfterReset) {
++  auto old_format = CreateFormat();
++  auto new_format = CreateFormat();
++  decompression_session_->can_accept_format = false;
++  video_toolbox_.Decode(CreateSample(old_format.get()), CreateMetadata(0));
++  video_toolbox_.Reset();
++  video_toolbox_.Decode(CreateSample(new_format.get()), CreateMetadata(1));
++  EXPECT_EQ(decompression_session_->creations, 2ul);
++  EXPECT_CALL(*this, OnError(_)).Times(0);
++  EXPECT_CALL(*this, OnOutput(_, MetadataEq(1)));
++  decompression_session_->CompleteDecode();
++  task_environment_.RunUntilIdle();
++  EXPECT_EQ(video_toolbox_.NumDecodes(), 0ul);
++}
++
+ TEST_F(VideoToolboxDecompressionSessionManagerTest, DecodeError_Early) {
+   auto format = CreateFormat();
+   auto sample = CreateSample(format.get());

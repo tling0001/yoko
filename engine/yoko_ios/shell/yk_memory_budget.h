@@ -53,6 +53,8 @@ static inline yk_page_budget yk_budget_for_page(uint64_t bytes, unsigned cores,
 static inline yk_page_budget yk_arm64_page_budget(uint64_t bytes, unsigned cores, unsigned pool_mb) {
     yk_page_budget budget = yk_budget_for_page(bytes, cores, 0, 0);
     /* the compositor shares a reduced iOS pool with the renderer and network */
+    if (pool_mb >= 512 && cores == 3 && yk_large_heap(bytes))
+        budget.raster_threads = 2;
     if (pool_mb <= 256) {
         budget.low_end = 1;
         budget.gpu_mb = 48;
@@ -62,10 +64,29 @@ static inline yk_page_budget yk_arm64_page_budget(uint64_t bytes, unsigned cores
     return budget;
 }
 
-static inline const char *yk_arm64_v8_flags(uint64_t physical_bytes, unsigned cores) {
+/* Reserve enough contiguous space for multiple guarded frame mappings.
+   Avoid repeatedly purging caches while the pool is near a threshold. */
+enum yk_pool_level { YK_POOL_NORMAL, YK_POOL_MODERATE, YK_POOL_CRITICAL };
+
+static inline enum yk_pool_level yk_pool_pressure(unsigned largest_mb,
+                                                   enum yk_pool_level previous) {
+    if (largest_mb <= 16 || (previous == YK_POOL_CRITICAL && largest_mb < 24))
+        return YK_POOL_CRITICAL;
+    if (largest_mb <= 32 || (previous != YK_POOL_NORMAL && largest_mb < 48))
+        return YK_POOL_MODERATE;
+    return YK_POOL_NORMAL;
+}
+
+static inline int yk_keep_recent_page(uint64_t bytes, unsigned pool_mb,
+                                      unsigned largest_mb) {
+    return bytes >= (2048ULL << 20) && pool_mb >= 512 && largest_mb >= 128;
+}
+
+static inline const char *yk_arm64_v8_flags(uint64_t physical_bytes, unsigned cores,
+                                             unsigned pool_mb) {
     if (physical_bytes < (768ULL << 20))
         return "";
-    if (!yk_large_heap(physical_bytes))
+    if (!yk_large_heap(physical_bytes) || pool_mb <= 256)
         return "--no-optimize-for-size --max-semi-space-size=4 --invocation-count-for-maglev=200"
                " --invocation-count-for-turbofan=2500"
                " --concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1"
@@ -97,8 +118,8 @@ static inline const char *yk_armv7_v8_flags(uint64_t physical_bytes, int unrestr
                " --invocation-count-for-turbofan=2500"
                " --concurrent-marking-max-worker-num=1 --concurrent-recompilation-queue-length=3";
     /* keep short bursts in Maglev before spending a second core on TurboFan */
-    return " --no-optimize-for-size --max-semi-space-size=2 --invocation-count-for-maglev=200"
-           " --invocation-count-for-turbofan=3000 --flush-baseline-code --bytecode-old-age=3"
+    return " --no-optimize-for-size --max-semi-space-size=2 --invocation-count-for-maglev=100"
+           " --invocation-count-for-turbofan=1200 --flush-baseline-code --bytecode-old-age=3"
            " --concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1"
            " --concurrent-recompilation-queue-length=2 --no-concurrent-sparkplug"
            " --baseline-batch-compilation-threshold=2048"

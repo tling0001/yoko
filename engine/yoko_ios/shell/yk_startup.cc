@@ -286,7 +286,7 @@ int RunProbeInChild(int (*probe)()) {
         int result = probe();
         _exit(result & 0x7f);
     }
-    for (int waited = 0; waited < 1000; ++waited) {
+    for (int waited = 0; waited < 1000000;) {
         int status = 0;
         pid_t done = waitpid(child, &status, WNOHANG);
         if (done == child) {
@@ -296,7 +296,10 @@ int RunProbeInChild(int (*probe)()) {
         }
         if (done < 0 && errno != EINTR)
             return -3;
-        usleep(1000);
+        // Short probes can exit well before the first millisecond.
+        const int delay = waited < 1000 ? 125 : 1000;
+        usleep(delay);
+        waited += delay;
     }
     kill(child, SIGKILL);
     int status = 0;
@@ -382,6 +385,7 @@ int YokoRun(int argc, char **argv, bool interpreter_only, YokoEntry entry) {
     RotateLogs(data);
 
     std::vector<std::string> switches;
+    switches.reserve(32);
     switches.push_back("--single-process");
     switches.push_back("--in-process-gpu");
     switches.push_back("--enable-logging");
@@ -446,7 +450,7 @@ int YokoRun(int argc, char **argv, bool interpreter_only, YokoEntry entry) {
     js_flags += yk_armv7_v8_flags(memory, !jitless && mode == CodeMode::kAnywhere);
 #elif defined(__arm64__)
     if (!jitless)
-        js_flags = yk_arm64_v8_flags(memory, cores);
+        js_flags = yk_arm64_v8_flags(memory, cores, pool_mb);
 #endif
     // local flags must not override jitless or the fixed armv7 code region
     if (!interpreter_only && mode != CodeMode::kAnywhere)

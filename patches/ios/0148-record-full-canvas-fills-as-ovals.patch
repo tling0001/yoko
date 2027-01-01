@@ -1,0 +1,22 @@
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+index 5528a0d..b3f293e 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.cc
+@@ -1628,6 +1628,17 @@ void Canvas2DRecorderContext::DrawPathInternal(
+         /*draw_func=*/
+         [oval, start_degrees, sweep_degrees, closed](
+             MemoryManagedPaintCanvas* c, const cc::PaintFlags* flags) {
++          // a full fill has no endpoints, but a dashed stroke still does
++          if (std::abs(sweep_degrees) >= 360.f &&
++              flags->getStyle() == cc::PaintFlags::kFill_Style &&
++              !flags->getPathEffect()) {
++            c->drawOval(oval, *flags);
++            return;
++          }
++          if (flags->isArcClosed() == closed) {
++            c->drawArc(oval, start_degrees, sweep_degrees, *flags);
++            return;
++          }
+           cc::PaintFlags arc_paint_flags(*flags);
+           arc_paint_flags.setArcClosed(closed);
+           c->drawArc(oval, start_degrees, sweep_degrees, arc_paint_flags);

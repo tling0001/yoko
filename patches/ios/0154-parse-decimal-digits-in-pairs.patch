@@ -1,0 +1,32 @@
+diff --git a/v8/src/json/json-parser.cc b/v8/src/json/json-parser.cc
+--- a/v8/src/json/json-parser.cc
++++ b/v8/src/json/json-parser.cc
+@@ -1734,8 +1734,17 @@
+       static_assert(Smi::IsValid(999999999));
+       const int kMaxSmiLength = 9;
+       int32_t i = 0;
+-      const Char* stop = cursor_ + kMaxSmiLength;
+-      if (stop > end_) stop = end_;
++      const Char* stop =
++          cursor_ + std::min<size_t>(remaining_chars(), kMaxSmiLength);
++      // Fold the first four decimal digits in two independent pairs.
++      if (stop - cursor_ >= 4 && IsDecimalDigit(cursor_[0]) &&
++          IsDecimalDigit(cursor_[1]) && IsDecimalDigit(cursor_[2]) &&
++          IsDecimalDigit(cursor_[3])) {
++        int high = (cursor_[0] - '0') * 10 + (cursor_[1] - '0');
++        int low = (cursor_[2] - '0') * 10 + (cursor_[3] - '0');
++        i = high * 100 + low;
++        cursor_ += 4;
++      }
+       while (cursor_ < stop && IsDecimalDigit(*cursor_)) {
+         i = (i * 10) + ((*cursor_) - '0');
+         cursor_++;
+@@ -2004,7 +2013,7 @@
+     if constexpr (sizeof(Char) == 1) {
+       // SIMD fast path: scan 16 bytes at a time looking for characters that
+       // may terminate a JSON string: '"', '\', or control characters (< 0x20).
+-      for (; cursor_ + (stride - 1) < end_; cursor_ += stride) {
++      for (; remaining_chars() >= stride; cursor_ += stride) {
+         const auto input =
+             hw::LoadU(tag, reinterpret_cast<const uint8_t*>(cursor_));
+         // TODO(floitsch): use operators for the comparisons when they are

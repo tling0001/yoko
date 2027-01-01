@@ -1,0 +1,52 @@
+diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser_fastpath.cc b/third_party/blink/renderer/core/html/parser/html_document_parser_fastpath.cc
+--- a/third_party/blink/renderer/core/html/parser/html_document_parser_fastpath.cc
++++ b/third_party/blink/renderer/core/html/parser/html_document_parser_fastpath.cc
+@@ -1355,6 +1355,11 @@
+   void ParseAttributes(Element* parent) {
+     DCHECK(attribute_buffer_.empty());
+     DCHECK(attribute_names_.empty());
++    if (GetNext() == '>') {
++      ++pos_;
++      parent->ParserSetAttributes(attribute_buffer_);
++      return;
++    }
+     while (true) {
+       Span attr_name = ScanAttrName();
+       if (attr_name.empty()) {
+@@ -1395,7 +1400,8 @@
+       attribute_names_.push_back(attribute.LocalName().Impl());
+       attribute_buffer_.push_back(std::move(attribute));
+     }
+-    std::sort(attribute_names_.begin(), attribute_names_.end());
++    if (attribute_names_.size() > 1)
++      std::sort(attribute_names_.begin(), attribute_names_.end());
+     if (std::adjacent_find(attribute_names_.begin(), attribute_names_.end()) !=
+         attribute_names_.end()) {
+       // Found duplicate attributes. We would have to ignore repeated
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -412,7 +412,10 @@
+   validate_and_create_params.default_color_space =
+       GetDefaultImageDataColorSpace();
+ 
+-  if (isContextLost()) {
++  // No source pixel is observable outside the canvas. Keep deferred draws queued.
++  if (isContextLost() ||
++      !image_data_rect.Intersects(gfx::Rect(0, 0, Width(), Height()))) {
++    validate_and_create_params.zero_initialize = true;
+     return ImageData::ValidateAndCreate(
+         sw, sh, std::nullopt, image_data_settings, validate_and_create_params,
+         exception_state);
+@@ -424,10 +427,7 @@
+ 
+   num_readbacks_performed_++;
+   CanvasContextCreationAttributesCore::WillReadFrequently
+-      will_read_frequently_value = GetCanvasRenderingContextHost()
+-                                       ->RenderingContext()
+-                                       ->CreationAttributes()
+-                                       .will_read_frequently;
++      will_read_frequently_value = CreationAttributes().will_read_frequently;
+   if (num_readbacks_performed_ == 2 && GetCanvasRenderingContextHost() &&
+       GetCanvasRenderingContextHost()->RenderingContext()) {
+     if (will_read_frequently_value ==

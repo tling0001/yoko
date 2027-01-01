@@ -1,0 +1,136 @@
+diff --git a/media/gpu/mac/video_toolbox_decompression_session_manager.mm b/media/gpu/mac/video_toolbox_decompression_session_manager.mm
+index 839f707..a6209c4 100644
+--- a/media/gpu/mac/video_toolbox_decompression_session_manager.mm
++++ b/media/gpu/mac/video_toolbox_decompression_session_manager.mm
+@@ -304,7 +304,8 @@ void VideoToolboxDecompressionSessionManager::OnOutput(
+   }
+ 
+   if (flags & kVTDecodeInfo_FrameDropped) {
+-    CHECK(!image);
++    // a dropped frame must never reach the surface converter
++    image.reset();
+   } else if (!image || CFGetTypeID(image.get()) != CVPixelBufferGetTypeID()) {
+     MEDIA_LOG(ERROR, media_log_.get())
+         << "Decoded image is not a CVPixelBuffer";
+diff --git a/media/gpu/mac/video_toolbox_output_queue.cc b/media/gpu/mac/video_toolbox_output_queue.cc
+index 19e1723..4afde2a 100644
+--- a/media/gpu/mac/video_toolbox_output_queue.cc
++++ b/media/gpu/mac/video_toolbox_output_queue.cc
+@@ -42,7 +42,16 @@ void VideoToolboxOutputQueue::FulfillPicture(
+   DVLOG(3) << __func__;
+   DCHECK(!fulfilled_pictures_.contains(picture));
+   DCHECK(output_cb_);
+-  fulfilled_pictures_[picture] = std::move(frame);
++  // in-order frames need no entry in the reorder buffer
++  if (!scheduled_pictures_.empty() && scheduled_pictures_.front() == picture) {
++    scheduled_pictures_.pop();
++    if (frame) {
++      task_runner_->PostTask(FROM_HERE,
++                             base::BindOnce(output_cb_, std::move(frame)));
++    }
++  } else {
++    fulfilled_pictures_.emplace(std::move(picture), std::move(frame));
++  }
+   Process();
+ }
+ 
+@@ -76,8 +85,11 @@ void VideoToolboxOutputQueue::Process() {
+       break;
+     }
+ 
+-    task_runner_->PostTask(
+-        FROM_HERE, base::BindOnce(output_cb_, std::move(fulfilled_it->second)));
++    // a dropped picture advances presentation order without producing output
++    if (fulfilled_it->second) {
++      task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(output_cb_, std::move(fulfilled_it->second)));
++    }
+ 
+     fulfilled_pictures_.erase(fulfilled_it);
+     scheduled_pictures_.pop();
+diff --git a/media/gpu/mac/video_toolbox_output_queue_unittest.cc b/media/gpu/mac/video_toolbox_output_queue_unittest.cc
+index 9a25dfb..021014c 100644
+--- a/media/gpu/mac/video_toolbox_output_queue_unittest.cc
++++ b/media/gpu/mac/video_toolbox_output_queue_unittest.cc
+@@ -95,6 +95,26 @@ TEST_F(VideoToolboxOutputQueueTest, Flush) {
+   task_environment_.RunUntilIdle();
+ }
+ 
++TEST_F(VideoToolboxOutputQueueTest, DropBeforeAndAfterSchedule) {
++  auto first = base::MakeRefCounted<CodecPicture>();
++  auto second = base::MakeRefCounted<CodecPicture>();
++  auto third = base::MakeRefCounted<CodecPicture>();
++  auto frame = VideoFrame::CreateEOSFrame();
++
++  testing::InSequence order;
++  EXPECT_CALL(*this, OnOutput(frame));
++  EXPECT_CALL(*this, OnFlush(StatusEq(DecoderStatus::Codes::kOk)));
++
++  output_queue_.SchedulePicture(first);
++  output_queue_.FulfillPicture(second, nullptr);
++  output_queue_.SchedulePicture(second);
++  output_queue_.SchedulePicture(third);
++  output_queue_.FulfillPicture(third, frame);
++  Flush();
++  output_queue_.FulfillPicture(first, nullptr);
++  task_environment_.RunUntilIdle();
++}
++
+ TEST_F(VideoToolboxOutputQueueTest, Reset) {
+   auto pic1 = base::MakeRefCounted<CodecPicture>();
+   auto pic2 = base::MakeRefCounted<CodecPicture>();
+diff --git a/media/gpu/mac/video_toolbox_video_decoder.cc b/media/gpu/mac/video_toolbox_video_decoder.cc
+index 1640864..e358700 100644
+--- a/media/gpu/mac/video_toolbox_video_decoder.cc
++++ b/media/gpu/mac/video_toolbox_video_decoder.cc
+@@ -444,10 +444,9 @@ void VideoToolboxVideoDecoder::OnVideoToolboxOutput(
+     return;
+   }
+ 
+-  // Check if the frame was dropped.
+-  // TODO(crbug.com/40227557): Notify the output queue of dropped frames.
+   if (!image) {
+     ReleaseDecodeCallbacks();
++    output_queue_.FulfillPicture(std::move(metadata->picture), nullptr);
+     return;
+   }
+ 
+@@ -457,15 +456,29 @@ void VideoToolboxVideoDecoder::OnVideoToolboxOutput(
+         gpu_task_runner_, media_log_->Clone(), std::move(get_stub_cb_));
+   }
+ 
+-  gpu_task_runner_->PostTask(
+-      FROM_HERE,
+-      base::BindOnce(
+-          &VideoToolboxFrameConverter::Convert, converter_, std::move(image),
+-          std::move(metadata),
+-          base::BindPostTask(
+-              task_runner_,
+-              base::BindOnce(&VideoToolboxVideoDecoder::OnConverterOutput,
+-                             converter_weak_this_factory_.GetWeakPtr()))));
++  auto decoder = converter_weak_this_factory_.GetWeakPtr();
++  auto output = base::BindPostTask(
++      task_runner_,
++      base::BindOnce(&VideoToolboxVideoDecoder::OnConverterOutput, decoder));
++  if (!gpu_task_runner_->PostTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](scoped_refptr<VideoToolboxFrameConverter> converter,
++                 base::WeakPtr<VideoToolboxVideoDecoder> decoder,
++                 base::apple::ScopedCFTypeRef<CVImageBufferRef> image,
++                 std::unique_ptr<VideoToolboxDecodeMetadata> metadata,
++                 VideoToolboxFrameConverter::OutputCB output) {
++                // a seek can invalidate queued frames before surface import
++                if (decoder.MaybeValid()) {
++                  converter->Convert(std::move(image), std::move(metadata),
++                                     std::move(output));
++                }
++              },
++              converter_, decoder, std::move(image), std::move(metadata),
++              std::move(output)))) {
++    NotifyError(DecoderStatus::Codes::kFailedToGetVideoFrame);
++    return;
++  }
+ 
+   ++num_conversions_;
+ }

@@ -74,10 +74,13 @@ typedef enum {
 - (BOOL)clearPagesIn:(YKPagesMode)mode;
 - (NSArray<YKPage *> *)pagesIn:(YKPagesMode)mode;
 - (BOOL)isBookmarked:(NSString *)url;
-- (BOOL)setTitle:(NSString *)title forURL:(NSString *)url;
+- (void)recordURL:(NSString *)url title:(NSString *)title newVisit:(BOOL)visit;
+- (void)flushWrites;
+- (void)enqueueTabs:(NSArray *)tabs selected:(NSInteger)selected onFailure:(void (^)(void))failure;
 - (NSArray<YKPage *> *)latestVisits:(NSUInteger)limit;
 - (NSArray<YKPage *> *)mostVisited:(NSUInteger)limit;
-- (NSArray<YKPage *> *)suggestionsForQuery:(NSString *)query limit:(NSUInteger)limit;
+- (NSArray<YKPage *> *)suggestionsForQuery:(NSString *)query limit:(NSUInteger)limit
+                                operation:(NSOperation *)operation;
 
 - (BOOL)saveTabs:(NSArray *)tabs selected:(NSInteger)selected;
 - (NSArray *)savedTabsWithSelection:(NSInteger *)selected;

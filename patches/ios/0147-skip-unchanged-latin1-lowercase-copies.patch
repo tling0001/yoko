@@ -1,0 +1,201 @@
+diff --git a/v8/src/builtins/builtins-intl-gen.cc b/v8/src/builtins/builtins-intl-gen.cc
+index c30c582..00859ec 100644
+--- a/v8/src/builtins/builtins-intl-gen.cc
++++ b/v8/src/builtins/builtins-intl-gen.cc
+@@ -175,50 +175,48 @@ void IntlBuiltinsAssembler::ToLowerCaseImpl(
+   const TNode<BoolT> is_one_byte = to_direct.IsOneByte();
+   GotoIfNot(is_one_byte, &runtime);
+ 
+-  // For short strings, do the conversion in CSA through the lookup table.
++  const int kMaxShortStringLength = 24;
++  const TNode<ExternalReference> table =
++      ExternalConstant(ExternalReference::intl_to_latin1_lower_table());
++  const TNode<IntPtrT> size = Signed(ChangeUint32ToWord(length));
++  Label allocate(this);
++  GotoIf(Uint32GreaterThan(length, Uint32Constant(kMaxShortStringLength)),
++         &allocate);
+ 
+-  const TNode<String> dst = AllocateSeqOneByteString(length);
++  // unchanged latin-1 strings keep their identity without a temporary copy
++  {
++    const TNode<IntPtrT> src =
++        ReinterpretCast<IntPtrT>(to_direct.PointerToData(&runtime));
++    BuildFastLoop<IntPtrT>(
++        IntPtrConstant(0), size,
++        [&](TNode<IntPtrT> index) {
++          TNode<Uint8T> c = Load<Uint8T>(src, index);
++          TNode<Uint8T> lower = Load<Uint8T>(table, ChangeInt32ToIntPtr(c));
++          GotoIf(Word32NotEqual(c, lower), &allocate);
++        },
++        kCharSize, LoopUnrollingMode::kNo, IndexAdvanceMode::kPost);
++    Goto(&return_string);
++  }
+ 
+-  const int kMaxShortStringLength = 24;  // Determined empirically.
++  BIND(&allocate);
++  const TNode<String> dst = AllocateSeqOneByteString(length);
+   GotoIf(Uint32GreaterThan(length, Uint32Constant(kMaxShortStringLength)),
+          &call_c);
+ 
+   {
+-    const TNode<IntPtrT> dst_ptr = PointerToSeqStringData(dst);
+-    TVARIABLE(IntPtrT, var_cursor, IntPtrConstant(0));
+-
+-    const TNode<IntPtrT> start_address =
++    // allocation may move the source string
++    const TNode<IntPtrT> src =
+         ReinterpretCast<IntPtrT>(to_direct.PointerToData(&call_c));
+-    const TNode<IntPtrT> end_address =
+-        Signed(IntPtrAdd(start_address, ChangeUint32ToWord(length)));
+-
+-    const TNode<ExternalReference> to_lower_table_addr =
+-        ExternalConstant(ExternalReference::intl_to_latin1_lower_table());
+-
+-    TVARIABLE(Word32T, var_did_change, Int32Constant(0));
+-
+-    VariableList push_vars({&var_cursor, &var_did_change}, zone());
++    const TNode<IntPtrT> dst_ptr = PointerToSeqStringData(dst);
+     BuildFastLoop<IntPtrT>(
+-        push_vars, start_address, end_address,
+-        [&](TNode<IntPtrT> current) {
+-          TNode<Uint8T> c = Load<Uint8T>(current);
+-          TNode<Uint8T> lower =
+-              Load<Uint8T>(to_lower_table_addr, ChangeInt32ToIntPtr(c));
+-          StoreNoWriteBarrier(MachineRepresentation::kWord8, dst_ptr,
+-                              var_cursor.value(), lower);
+-
+-          var_did_change =
+-              Word32Or(Word32NotEqual(c, lower), var_did_change.value());
+-
+-          Increment(&var_cursor);
++        IntPtrConstant(0), size,
++        [&](TNode<IntPtrT> index) {
++          TNode<Uint8T> c = Load<Uint8T>(src, index);
++          TNode<Uint8T> lower = Load<Uint8T>(table, ChangeInt32ToIntPtr(c));
++          StoreNoWriteBarrier(MachineRepresentation::kWord8, dst_ptr, index,
++                              lower);
+         },
+         kCharSize, LoopUnrollingMode::kNo, IndexAdvanceMode::kPost);
+-
+-    // Return the original string if it remained unchanged in order to preserve
+-    // e.g. internalization and private symbols (such as the preserved object
+-    // hash) on the source string.
+-    GotoIfNot(var_did_change.value(), &return_string);
+-
+     ReturnFct(dst);
+   }
+ 
+diff --git a/v8/tools/builtins-pgo/profiles/x86.profile b/v8/tools/builtins-pgo/profiles/x86.profile
+index bd029d6..c1ed76e 100644
+--- a/v8/tools/builtins-pgo/profiles/x86.profile
++++ b/v8/tools/builtins-pgo/profiles/x86.profile
+@@ -5456,15 +5456,6 @@ block_hint,CanUseSameAccessor_FastObjectElements_0,3,2,1
+ block_hint,StringPrototypeToLowerCaseIntl,2,1,1
+ block_hint,StringPrototypeToLowerCaseIntl,4,9,1
+ block_hint,StringPrototypeToLowerCaseIntl,8,5,1
+-block_hint,StringToLowerCaseIntl,4,5,0
+-block_hint,StringToLowerCaseIntl,15,41,1
+-block_hint,StringToLowerCaseIntl,17,16,1
+-block_hint,StringToLowerCaseIntl,40,18,0
+-block_hint,StringToLowerCaseIntl,19,22,1
+-block_hint,StringToLowerCaseIntl,21,20,1
+-block_hint,StringToLowerCaseIntl,39,25,0
+-block_hint,StringToLowerCaseIntl,27,26,0
+-block_hint,StringToLowerCaseIntl,37,31,0
+ block_hint,LdaContextSlotNoCellHandler,3,6,1
+ block_hint,LdaContextSlotNoCellHandler,10,9,1
+ block_hint,LdaContextSlotHandler,1,7,1
+@@ -64570,48 +64561,6 @@ block_count,StringPrototypeToLowerCaseIntl,5,0
+ block_count,StringPrototypeToLowerCaseIntl,6,0
+ block_count,StringPrototypeToLowerCaseIntl,7,0
+ block_count,StringPrototypeToLowerCaseIntl,8,0
+-block_count,StringToLowerCaseIntl,0,117
+-block_count,StringToLowerCaseIntl,1,26
+-block_count,StringToLowerCaseIntl,2,51
+-block_count,StringToLowerCaseIntl,3,2
+-block_count,StringToLowerCaseIntl,4,0
+-block_count,StringToLowerCaseIntl,5,2
+-block_count,StringToLowerCaseIntl,6,24
+-block_count,StringToLowerCaseIntl,7,24
+-block_count,StringToLowerCaseIntl,8,0
+-block_count,StringToLowerCaseIntl,9,24
+-block_count,StringToLowerCaseIntl,10,0
+-block_count,StringToLowerCaseIntl,11,0
+-block_count,StringToLowerCaseIntl,12,0
+-block_count,StringToLowerCaseIntl,13,90
+-block_count,StringToLowerCaseIntl,14,114
+-block_count,StringToLowerCaseIntl,15,114
+-block_count,StringToLowerCaseIntl,16,0
+-block_count,StringToLowerCaseIntl,17,114
+-block_count,StringToLowerCaseIntl,18,114
+-block_count,StringToLowerCaseIntl,19,114
+-block_count,StringToLowerCaseIntl,20,0
+-block_count,StringToLowerCaseIntl,21,114
+-block_count,StringToLowerCaseIntl,22,0
+-block_count,StringToLowerCaseIntl,23,0
+-block_count,StringToLowerCaseIntl,24,114
+-block_count,StringToLowerCaseIntl,25,114
+-block_count,StringToLowerCaseIntl,26,114
+-block_count,StringToLowerCaseIntl,27,0
+-block_count,StringToLowerCaseIntl,28,0
+-block_count,StringToLowerCaseIntl,29,0
+-block_count,StringToLowerCaseIntl,30,114
+-block_count,StringToLowerCaseIntl,31,114
+-block_count,StringToLowerCaseIntl,32,378
+-block_count,StringToLowerCaseIntl,33,263
+-block_count,StringToLowerCaseIntl,34,114
+-block_count,StringToLowerCaseIntl,35,110
+-block_count,StringToLowerCaseIntl,36,3
+-block_count,StringToLowerCaseIntl,37,0
+-block_count,StringToLowerCaseIntl,38,110
+-block_count,StringToLowerCaseIntl,39,0
+-block_count,StringToLowerCaseIntl,40,0
+-block_count,StringToLowerCaseIntl,41,0
+ block_count,WideHandler,0,92
+ block_count,ExtraWideHandler,0,10
+ block_count,LdarHandler,0,134
+@@ -96071,36 +96020,6 @@ block,StringPrototypeToLowerCaseIntl,2,42779
+ block,StringPrototypeToLowerCaseIntl,3,42780
+ block,StringPrototypeToLowerCaseIntl,4,42780
+ block,StringPrototypeToLowerCaseIntl,8,42780
+-block,StringToLowerCaseIntl,0,6065522
+-block,StringToLowerCaseIntl,1,1386626
+-block,StringToLowerCaseIntl,2,2657572
+-block,StringToLowerCaseIntl,3,115680
+-block,StringToLowerCaseIntl,5,115680
+-block,StringToLowerCaseIntl,6,1270946
+-block,StringToLowerCaseIntl,7,1270946
+-block,StringToLowerCaseIntl,9,1270946
+-block,StringToLowerCaseIntl,13,4678896
+-block,StringToLowerCaseIntl,14,5949842
+-block,StringToLowerCaseIntl,15,5949602
+-block,StringToLowerCaseIntl,17,5949602
+-block,StringToLowerCaseIntl,18,5949602
+-block,StringToLowerCaseIntl,19,5949166
+-block,StringToLowerCaseIntl,21,5949166
+-block,StringToLowerCaseIntl,22,436
+-block,StringToLowerCaseIntl,23,436
+-block,StringToLowerCaseIntl,24,5949602
+-block,StringToLowerCaseIntl,25,5949574
+-block,StringToLowerCaseIntl,26,5949574
+-block,StringToLowerCaseIntl,30,5949574
+-block,StringToLowerCaseIntl,31,5949574
+-block,StringToLowerCaseIntl,32,19619947
+-block,StringToLowerCaseIntl,33,13670373
+-block,StringToLowerCaseIntl,34,5949574
+-block,StringToLowerCaseIntl,35,5753507
+-block,StringToLowerCaseIntl,36,196067
+-block,StringToLowerCaseIntl,38,5753507
+-block,StringToLowerCaseIntl,39,28
+-block,StringToLowerCaseIntl,41,240
+ block,WideHandler,0,4804708
+ block,ExtraWideHandler,0,537252
+ block,LdarHandler,0,6952687
+@@ -100907,7 +100826,6 @@ builtin_hash,CanUseSameAccessor_FastDoubleElements_0,-544735269
+ builtin_hash,CanUseSameAccessor_FastSmiElements_0,-544735269
+ builtin_hash,CanUseSameAccessor_FastObjectElements_0,-544735269
+ builtin_hash,StringPrototypeToLowerCaseIntl,156930480
+-builtin_hash,StringToLowerCaseIntl,-589778951
+ builtin_hash,WideHandler,390979479
+ builtin_hash,ExtraWideHandler,390979479
+ builtin_hash,LdarHandler,-247180844

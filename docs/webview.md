@@ -7,7 +7,7 @@ the same access to the process as the host. see [limits](limits.md).
 
 ## use the prebuilt SDK
 
-[download the 1.4.0 SDK](https://github.com/sqmrak/yoko/releases/download/v1.4.0-stable/Yoko-v1.4.0-stable-sdk.zip) and unzip it.
+[download the 1.5.0 SDK](https://github.com/sqmrak/yoko/releases/download/v1.5.0-stable/Yoko-v1.5.0-stable-sdk.zip) and unzip it.
 `Yoko/libyoko.dylib` contains armv7 and arm64. use the `Yoko` directory
 for the header and library search paths and link with `-lyoko -framework UIKit`.
 put `libyoko.dylib` in the host's `Frameworks/`, add

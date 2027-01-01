@@ -1,6 +1,6 @@
 Package: com.sqmrak.yoko.armv7
 Name: Yoko (armv7)
-Version: 1.4.0-stable
+Version: 1.5.0-stable
 Architecture: all
 Description: Chromium browser for jailbroken iOS 5 to 10 (armv7)
 Maintainer: sqmrak

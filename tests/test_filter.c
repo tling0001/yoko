@@ -94,6 +94,21 @@ static void test_wildcards(void)
     yk_filter_destroy(filter);
 }
 
+static void test_repeated_prefix(void)
+{
+    char url[YK_FILTER_URL_MAX + 1];
+    yk_filter *filter = with("aaa*b|\n||cdn.*end|\n");
+    memset(url, 'a', sizeof url - 1);
+    url[sizeof url - 1] = 0;
+    CHECK(!blocks(filter, url));
+    url[YK_FILTER_URL_MAX - 1] = 'b';
+    CHECK(blocks(filter, url));
+    CHECK(blocks(filter, "https://sub.cdn.example/a/end"));
+    CHECK(!blocks(filter, "https://notcdn.example/a/end"));
+    CHECK(!blocks(filter, "https://cdn.example/a/end?"));
+    yk_filter_destroy(filter);
+}
+
 static void test_separator_at_end(void)
 {
     yk_filter *filter = with("||example.org/ad^\n");
@@ -332,6 +347,7 @@ int main(void)
 {
     test_anchors();
     test_wildcards();
+    test_repeated_prefix();
     test_separator_at_end();
     test_options();
     test_exceptions();

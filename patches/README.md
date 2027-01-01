@@ -772,6 +772,75 @@ the large reservation, which failed during library initialization on iOS 16.
 update the requested renderer size before sending screen rectangles. a
 fullscreen rotation can change the widget bounds without a scroll event.
 
+### 0145-advance-video-queue-on-dropped-frames
+
+a dropped picture completes its slot without posting an empty frame.
+in-order frames bypass the reorder buffer. a reset invalidates queued
+conversions before they import a surface.
+
+### 0146-streamline-detached-dom-insertion
+
+a detached node has no parent to remove it from. preserve the fragment,
+template and shadow host checks when inserting cloned subtrees.
+
+### 0147-skip-unchanged-latin1-lowercase-copies
+
+scan short one-byte strings before allocating the lowercase result.
+the armv7 snapshot uses the x86 builtin profile. drop the old block
+counts, branch hints and graph hash for StringToLowerCaseIntl because
+the scan changes its control flow. keep its call count for ordering.
+
+### 0148-record-full-canvas-fills-as-ovals
+
+record full turns as ovals for fills without path effects. preserve the
+start angle and sweep for strokes and partial arcs.
+
+### 0149-check-short-ascii-strings-in-words
+
+check four bytes at a time in short sequential strings. the latin-1
+table handles external strings, non-ascii bytes and the remaining tail.
+
+### 0150-retire-video-submissions-on-seek
+
+skip queued samples from previous seeks and retire their contexts without
+reporting stale decoder errors. drain only live samples on format changes.
+
+### 0151-limit-video-surfaces-and-check-import
+
+use software decoding before iOS 11 where EAGL cannot bind video planes.
+keep two released surfaces on low-memory devices and retain an extra handle
+only when creating a shared image.
+
+### 0152-avoid-redundant-scroll-and-dom-work
+
+skip snap strategy allocation without snap data and avoid setting identical
+view frames. check for pending restoration before inspecting navigation
+history. skip ancestry walks when attaching detached subtrees to the page.
+
+### 0153-skip-empty-attribute-scans-and-offscreen-reads
+
+handle an immediate closing angle bracket without scanning for attributes.
+return transparent pixels for a fully out-of-bounds canvas read after origin
+and size checks.
+
+### 0154-parse-decimal-digits-in-pairs
+
+combine two pairs of decimal digits in the small integer path. bound scalar
+and vector reads by the remaining JSON input.
+
+### 0155-count-compositor-video-frames
+
+show aggregate frame submissions and dropped frames separately from UI
+display link callbacks while the debug overlay is visible.
+
+### 0156-map-legacy-videotoolbox-frames
+
+allow H.264 hardware decoding before iOS 11 without the private EAGL
+plane binding. hold the Core Video read lock through the lifetime of the
+mapped NV12 frame. try the same path if shared image creation fails.
+
+0157 limits speculative GPU transfer buffer growth on 32-bit iOS. Large individual uploads can still request their full size.
+
 ## known omissions
 
 - EAGL cannot import video planes on systems without the IOSurface binding

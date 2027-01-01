@@ -1,0 +1,136 @@
+diff --git a/media/gpu/mac/video_toolbox_frame_converter.cc b/media/gpu/mac/video_toolbox_frame_converter.cc
+--- a/media/gpu/mac/video_toolbox_frame_converter.cc
++++ b/media/gpu/mac/video_toolbox_frame_converter.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "media/gpu/mac/video_toolbox_frame_converter.h"
+ 
++#include <array>
+ #include <optional>
+ 
+ #include "base/feature_list.h"
+@@ -89,6 +90,61 @@
+   }
+ }
+ 
++#if BUILDFLAG(IS_IOS)
++// Older EAGL contexts reject the IOSurface plane selector. Keep the decoder
++// buffer locked until the last consumer has finished reading its NV12 data.
++scoped_refptr<VideoFrame> MapNV12(
++    base::apple::ScopedCFTypeRef<CVImageBufferRef> image,
++    const gfx::Size& coded_size,
++    const gfx::Rect& visible_rect,
++    const gfx::Size& natural_size,
++    const VideoToolboxDecodeMetadata& metadata) {
++  CVPixelBufferRef buffer = image.get();
++  if (CVPixelBufferGetPixelFormatType(buffer) !=
++          kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
++      CVPixelBufferGetPlaneCount(buffer) != 2 || coded_size.IsEmpty() ||
++      CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) !=
++          kCVReturnSuccess) {
++    return nullptr;
++  }
++  base::ScopedClosureRunner unlock(base::BindOnce(
++      [](base::apple::ScopedCFTypeRef<CVImageBufferRef> held) {
++        CVPixelBufferUnlockBaseAddress(held.get(), kCVPixelBufferLock_ReadOnly);
++      },
++      std::move(image)));
++  std::array<base::span<const uint8_t>, 2> planes;
++  std::array<size_t, 2> strides;
++  size_t remaining = CVPixelBufferGetDataSize(buffer);
++  for (size_t i = 0; i < planes.size(); ++i) {
++    auto* data = static_cast<const uint8_t*>(
++        CVPixelBufferGetBaseAddressOfPlane(buffer, i));
++    const size_t rows = VideoFrame::Rows(i, PIXEL_FORMAT_NV12, coded_size.height());
++    const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, i);
++    if (!data || !rows || rows > CVPixelBufferGetHeightOfPlane(buffer, i) ||
++        stride < VideoFrame::RowBytes(i, PIXEL_FORMAT_NV12, coded_size.width()) ||
++        stride > remaining / rows) {
++      return nullptr;
++    }
++    // SAFETY: Core Video supplies the locked plane base, row count and stride.
++    planes[i] = UNSAFE_BUFFERS(base::span(data, rows * stride));
++    strides[i] = stride;
++    remaining -= rows * stride;
++  }
++  auto frame = VideoFrame::WrapExternalYuvData(
++      PIXEL_FORMAT_NV12, coded_size, visible_rect, natural_size, strides[0],
++      strides[1], planes[0], planes[1], metadata.timestamp);
++  if (!frame)
++    return nullptr;
++  frame->AddDestructionObserver(unlock.Release());
++  auto color = GetImageBufferColorSpace(buffer);
++  frame->set_color_space(color.IsValid() ? color : metadata.color_space);
++  frame->set_hdr_metadata(metadata.hdr_metadata);
++  if (metadata.duration != kNoTimestamp && !metadata.duration.is_zero())
++    frame->metadata().frame_duration = metadata.duration;
++  return frame;
++}
++#endif
++
+ // If enabled, adds SHARED_IMAGE_USAGE_WEBGPU_READ as a usage when creating
+ // SharedImages for a WebGpu-compatible IOSurface. Intended as a killswitch
+ // to guard against performance regressions.
+@@ -192,12 +248,27 @@
+   const gfx::Size natural_size =
+       metadata->aspect_ratio.GetNaturalSize(visible_rect);
+ 
+-  IOSurfaceRef surface = CVPixelBufferGetIOSurface(image.get());
++  IOSurfaceRef surface = nullptr;
++#if BUILDFLAG(IS_IOS)
++  if (__builtin_available(iOS 11.0, *))
++    surface = CVPixelBufferGetIOSurface(image.get());
++  if (!surface) {
++    auto frame = MapNV12(std::move(image), coded_size, visible_rect,
++                         natural_size, *metadata);
++    if (!frame) {
++      MEDIA_LOG(ERROR, media_log_.get()) << "Failed to map NV12 decoder output";
++    }
++    std::move(output_cb).Run(std::move(frame), std::move(metadata));
++    return;
++  }
++#else
++  surface = CVPixelBufferGetIOSurface(image.get());
+   if (!surface) {
+     MEDIA_LOG(ERROR, media_log_.get()) << "missing video IOSurface";
+     std::move(output_cb).Run(nullptr, std::move(metadata));
+     return;
+   }
++#endif
+   OSType pixel_format = IOSurfaceGetPixelFormat(surface);
+   std::optional<viz::SharedImageFormat> format =
+       PixelFormatToImageFormat(pixel_format);
+@@ -287,6 +358,14 @@
+     }
+   }
+   if (!shared_image) {
++#if BUILDFLAG(IS_IOS)
++    auto mapped = MapNV12(std::move(image), coded_size, visible_rect,
++                          natural_size, *metadata);
++    if (mapped) {
++      std::move(output_cb).Run(std::move(mapped), std::move(metadata));
++      return;
++    }
++#endif
+     MEDIA_LOG(ERROR, media_log_.get()) << "Failed to create shared image";
+     std::move(output_cb).Run(nullptr, std::move(metadata));
+     return;
+diff --git a/media/gpu/mac/video_toolbox_video_decoder.cc b/media/gpu/mac/video_toolbox_video_decoder.cc
+--- a/media/gpu/mac/video_toolbox_video_decoder.cc
++++ b/media/gpu/mac/video_toolbox_video_decoder.cc
+@@ -498,15 +498,6 @@
+ VideoToolboxVideoDecoder::GetSupportedVideoDecoderConfigs(
+     const gpu::GpuDriverBugWorkarounds& gpu_workarounds) {
+   std::vector<SupportedVideoDecoderConfig> supported;
+-#if BUILDFLAG(IS_IOS)
+-  // EAGL cannot import the decoded planes on iOS 10 and earlier. Let the
+-  // decoder selector choose FFmpeg before the first unusable frame arrives.
+-  if (__builtin_available(iOS 11.0, *)) {
+-    // The EAGL backend can expose IOSurface plane bindings.
+-  } else {
+-    return supported;
+-  }
+-#endif
+ 
+ #ifdef ARCH_CPU_X86_FAMILY
+   constexpr gfx::Size kMinSize(16, 16);

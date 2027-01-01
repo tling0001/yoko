@@ -1,0 +1,53 @@
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+index ce6cfca..b9828af 100644
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -217,6 +217,13 @@ bool ContainerNode::IsHostIncludingInclusiveAncestorOfThis(
+   if (!new_child.IsContainerNode())
+     return false;
+ 
++  // an empty element can still contain the parent through a host link
++  if (&new_child != this && new_child.IsElementNode() &&
++      !To<Element>(new_child).HasChildren() && !new_child.GetShadowRoot() &&
++      !IsA<HTMLTemplateElement>(new_child)) {
++    return false;
++  }
++
+   bool child_contains_parent = false;
+   if (IsInShadowTree() || GetDocument().IsTemplateDocument()) {
+     child_contains_parent = new_child.ContainsIncludingHostElements(*this);
+@@ -1207,12 +1214,18 @@ Node* ContainerNode::AppendChild(Node* new_child,
+   }
+ 
+   NodeVector targets;
+-  DOMTreeMutationDetector detector(*new_child, *this);
+-  if (!CollectChildrenAndRemoveFromOldParent(*new_child, targets,
+-                                             exception_state))
+-    return new_child;
+-  if (!detector.NeedsRecheck()) {
+-    if (!RecheckNodeInsertionStructuralPrereq(targets, nullptr,
++  // fresh clones have no old parent whose removal could run script
++  if (!new_child->parentNode() && !new_child->IsDocumentFragment()) {
++    if (exception_state.HadException())
++      return new_child;
++    targets.push_back(new_child);
++  } else {
++    DOMTreeMutationDetector detector(*new_child, *this);
++    if (!CollectChildrenAndRemoveFromOldParent(*new_child, targets,
++                                               exception_state))
++      return new_child;
++    if (!detector.NeedsRecheck() &&
++        !RecheckNodeInsertionStructuralPrereq(targets, nullptr,
+                                               exception_state))
+       return new_child;
+   }
+@@ -1375,6 +1388,9 @@ DISABLE_CFI_PERF
+ void ContainerNode::NotifyNodeInsertedInternal(
+     Node& root,
+     NodeVector& post_insertion_notification_targets) {
++  if (!root.IsContainerNode() && !isConnected() && !IsInShadowTree())
++    return;
++
+   const bool is_state_preserving_atomic_insert =
+       GetDocument().StatePreservingAtomicMoveInProgress();
+   EventDispatchForbiddenScope assert_no_event_dispatch;

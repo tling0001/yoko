@@ -688,96 +688,53 @@ static long match_segment(const char *segment, size_t length, const char *text, 
     return (long)pos;
 }
 
-/* the pattern from one start: the first segment there, the others at the earliest place, the last at the end
-   when the rule is anchored there */
-static int glob_from(const network_rule *rule, const char *text, size_t text_length, size_t start)
+/* after the earliest matching segment, a star can reach every later start */
+static int match_pattern(const network_rule *rule, const char *text, size_t length, size_t host_start, size_t host_end)
 {
+    size_t pos = rule->anchor_start == 2 ? host_start : 0;
     size_t p = 0;
-    size_t pos = start;
-    int first = 1;
-    for (;;) {
+    while (p < rule->length) {
         size_t end = p;
-        int last;
-        long found = -1;
+        size_t limit = length;
         while (end < rule->length && rule->pattern[end] != '*')
             ++end;
-        last = end == rule->length;
-        if (first) {
-            found = match_segment(rule->pattern + p, end - p, text, text_length, pos);
-            if (found < 0)
+        if (!p && rule->anchor_start == 1)
+            limit = 0;
+        if (!p && rule->anchor_start == 2) {
+            if (host_start >= host_end)
                 return 0;
-            if (last)
-                return !rule->anchor_end || (size_t)found == text_length;
-            pos = (size_t)found;
-        } else if (end == p) {
-            /* a run of stars, or a star at the end that takes the rest */
-            if (last)
-                return 1;
-        } else {
-            size_t q = pos;
-            for (; q <= text_length; ++q) {
-                found = match_segment(rule->pattern + p, end - p, text, text_length, q);
-                if (found >= 0 && (!(last && rule->anchor_end) || (size_t)found == text_length))
-                    break;
-                found = -1;
-            }
-            if (found < 0)
-                return 0;
-            pos = (size_t)found;
-            if (last)
-                return 1;
+            limit = host_end - 1;
         }
-        first = 0;
+        for (;;) {
+            long found;
+            if (pos > limit)
+                return 0;
+            found = match_segment(rule->pattern + p, end - p, text, length, pos);
+            if (found >= 0 && (end < rule->length || !rule->anchor_end || (size_t)found == length)) {
+                pos = (size_t)found;
+                break;
+            }
+            ++pos;
+            if (!p && rule->anchor_start == 2)
+                while (pos <= limit && text[pos - 1] != '.')
+                    ++pos;
+        }
         p = end + 1;
     }
+    return 1;
 }
 
-/* the table holds the place of every three letters of the address, so most rules are turned away without a look at the text */
-static int literal_in(const network_rule *rule, const char *text, size_t text_length, const uint8_t *seen)
+static int literal_in(const network_rule *rule, const char *text, size_t text_length)
 {
     const char *needle = rule->pattern + rule->literal_offset;
     size_t n = rule->literal_length;
     if (n < 3)
         return 1;
-    if (n > text_length || !(seen[rule->trigram >> 3] & (1u << (rule->trigram & 7))))
+    if (n > text_length)
         return 0;
     for (size_t i = 0; i + n <= text_length; ++i)
         if (text[i] == needle[0] && !memcmp(text + i, needle, n))
             return 1;
-    return 0;
-}
-
-static int rule_matches(const network_rule *rule, const char *text, size_t text_length, size_t host_start, size_t host_end, const uint8_t *seen)
-{
-    if (!literal_in(rule, text, text_length, seen))
-        return 0;
-    if (!rule->anchor_start && !rule->anchor_end && rule->literal_length >= 3 &&
-        rule->literal_length == rule->length)
-        return 1;
-    if (rule->anchor_start == 1)
-        return glob_from(rule, text, text_length, 0);
-    if (rule->anchor_start == 2) {
-        for (size_t s = host_start; s < host_end; ++s) {
-            if (s != host_start && text[s - 1] != '.')
-                continue;
-            if (glob_from(rule, text, text_length, s))
-                return 1;
-        }
-        return 0;
-    }
-    /* the pattern of a rule that starts with a star is tried at one place, the star takes what the others would */
-    if (rule->length && rule->pattern[0] == '*')
-        return glob_from(rule, text, text_length, 0);
-    {
-        int single = !memchr(rule->pattern, '*', rule->length);
-        for (size_t s = 0; s <= text_length; ++s) {
-            if (glob_from(rule, text, text_length, s))
-                return 1;
-            /* the earliest place of the first segment is the best one, unless the end must be the end of the address */
-            if (!(single && rule->anchor_end) && match_segment(rule->pattern, rule->length, text, text_length, s) >= 0)
-                return 0;
-        }
-    }
     return 0;
 }
 
@@ -815,8 +772,9 @@ int yk_filter_blocks(const yk_filter *filter, const yk_filter_request *request)
     char text[YK_FILTER_URL_MAX + 1];
     uint8_t seen[TRIGRAM_BITS / 8];
     size_t length;
-    size_t host_start;
-    size_t host_end;
+    size_t host_start = 0;
+    size_t host_end = 0;
+    int have_host = 0;
     uint16_t bit;
     int blocked = 0;
     if (!filter || !request || !request->url || (unsigned)request->type > YK_FILTER_WEBSOCKET)
@@ -844,7 +802,6 @@ int yk_filter_blocks(const yk_filter *filter, const yk_filter_request *request)
         uint16_t place = trigram_of(text + i);
         seen[place >> 3] |= (uint8_t)(1u << (place & 7));
     }
-    host_span(text, length, &host_start, &host_end);
     for (size_t i = 0; i < filter->rule_count; ++i) {
         const network_rule *rule = &filter->rules[i];
         if ((blocked && !rule->exception) || !(rule->types & bit))
@@ -853,10 +810,20 @@ int yk_filter_blocks(const yk_filter *filter, const yk_filter_request *request)
             continue;
         if (rule->third == 2 && request->third_party == 1)
             continue;
+        if (rule->literal_length >= 3 && !(seen[rule->trigram >> 3] & (1u << (rule->trigram & 7))))
+            continue;
         if (rule->domains && !domains_allow(rule->domains, request->page_host ? request->page_host : "", request->page_host ? request->page_host_length : 0))
             continue;
-        if (!rule_matches(rule, text, length, host_start, host_end, seen))
+        if (!literal_in(rule, text, length))
             continue;
+        if (rule->anchor_start == 2 && !have_host) {
+            host_span(text, length, &host_start, &host_end);
+            have_host = 1;
+        }
+        if (rule->anchor_start || rule->anchor_end || rule->literal_length < 3 || rule->literal_length != rule->length) {
+            if (!match_pattern(rule, text, length, host_start, host_end))
+                continue;
+        }
         if (rule->third && request->third_party == YK_FILTER_UNKNOWN_PARTY)
             return YK_FILTER_NEEDS_PARTY;
         if (rule->exception)

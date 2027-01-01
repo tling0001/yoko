@@ -150,6 +150,11 @@ static yk_status yk_read_schema(sqlite3 *db, int *version) {
     return code == SQLITE_ROW ? YK_OK : yk_error_code(code);
 }
 
+static yk_status yk_execute(sqlite3 *db, const char *sql) {
+    int code = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    return code == SQLITE_OK ? YK_OK : yk_error_code(code);
+}
+
 static yk_status yk_open_schema(sqlite3 *db) {
     int version;
     yk_status status = yk_read_schema(db, &version);
@@ -189,6 +194,9 @@ yk_status yk_store_open(const char *path, yk_store **out) {
     }
     sqlite3_busy_timeout(db, 250);
     yk_status status = yk_open_schema(db);
+    if (status == YK_OK)
+        status = yk_execute(db, "CREATE INDEX IF NOT EXISTS history_rank "
+                                "ON history(visits DESC, last_visit_ms DESC, url ASC)");
     if (status != YK_OK) {
         sqlite3_close(db);
         return status;
@@ -230,11 +238,6 @@ static yk_status yk_step_done(sqlite3_stmt *statement) {
     if (code != SQLITE_DONE)
         return yk_error_code(code);
     return YK_OK;
-}
-
-static yk_status yk_execute(sqlite3 *db, const char *sql) {
-    int code = sqlite3_exec(db, sql, NULL, NULL, NULL);
-    return code == SQLITE_OK ? YK_OK : yk_error_code(code);
 }
 
 static sqlite3_stmt *yk_statement(sqlite3 *db, const char *sql, yk_status *status) {
@@ -448,7 +451,7 @@ yk_status yk_store_history_title(yk_store *store, const char *url,
     if (pthread_mutex_lock(&store->lock) != 0)
         return YK_ERR_BUSY;
     statement = yk_statement(store->db,
-        "UPDATE history SET title = ? WHERE url = ?", &status);
+        "UPDATE history SET title = ?1 WHERE url = ?2 AND title <> ?1", &status);
     if (statement) {
         sqlite3_bind_text(statement, 1, bounded_title, -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(statement, 2, url, -1, SQLITE_TRANSIENT);
@@ -895,6 +898,20 @@ yk_status yk_store_closed_list(yk_store *store, yk_pages *out) {
     return status;
 }
 
+static yk_status yk_tab_meta(sqlite3_stmt *put, sqlite3_stmt *remove, const char *key,
+                             size_t group, const void *preview, size_t bytes) {
+    sqlite3_stmt *statement = group || bytes ? put : remove;
+    int code = sqlite3_bind_text(statement, 1, key, -1, SQLITE_TRANSIENT);
+    if (code == SQLITE_OK && group)
+        code = sqlite3_bind_int64(statement, 2, (sqlite3_int64)group);
+    if (code == SQLITE_OK && bytes)
+        code = sqlite3_bind_blob(statement, 2, preview, (int)bytes, SQLITE_STATIC);
+    if (code == SQLITE_OK)
+        code = sqlite3_step(statement);
+    sqlite3_reset(statement);
+    return code == SQLITE_DONE ? YK_OK : yk_error_code(code);
+}
+
 yk_status yk_store_tabs_save(yk_store *store, const yk_tab *tabs,
                              size_t count, size_t selected) {
     sqlite3_stmt *statement;
@@ -919,67 +936,73 @@ yk_status yk_store_tabs_save(yk_store *store, const yk_tab *tabs,
         pthread_mutex_unlock(&store->lock);
         return status;
     }
-    status = yk_execute(store->db, "DELETE FROM tabs; DELETE FROM meta WHERE name GLOB 'tabs.group.*' "
-                                    "OR name GLOB 'tabs.preview.*'");
-    if (status != YK_OK) {
-        yk_execute(store->db, "ROLLBACK");
-        pthread_mutex_unlock(&store->lock);
-        return status;
-    }
-    for (size_t index = 0; index < count; ++index) {
-        char bounded_title[YK_STORE_TITLE_MAX];
-        yk_title_copy(bounded_title, tabs[index].title);
-        statement = yk_statement(store->db,
-            "INSERT INTO tabs(position, url, title) VALUES(?, ?, ?)", &status);
-        if (!statement) {
-            yk_execute(store->db, "ROLLBACK");
-            pthread_mutex_unlock(&store->lock);
-            return status;
-        }
-        sqlite3_bind_int64(statement, 1, (sqlite3_int64)index);
-        sqlite3_bind_text(statement, 2, tabs[index].url, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(statement, 3, bounded_title, -1, SQLITE_TRANSIENT);
-        status = yk_step_done(statement);
-        if (status == YK_OK && tabs[index].group_id) {
-            statement = yk_statement(store->db,
-                "INSERT INTO meta(name, value) VALUES('tabs.group.' || ?, ?)", &status);
-            if (statement) {
-                sqlite3_bind_int64(statement, 1, (sqlite3_int64)index);
-                sqlite3_bind_int64(statement, 2, tabs[index].group_id);
-                status = yk_step_done(statement);
-            }
-        }
-        if (status == YK_OK && tabs[index].preview_size && tabs[index].url[0]) {
-            statement = yk_statement(store->db,
-                "INSERT INTO meta(name, value) VALUES('tabs.preview.' || ?, ?)", &status);
-            if (statement) {
-                sqlite3_bind_int64(statement, 1, (sqlite3_int64)index);
-                int code = sqlite3_bind_blob(statement, 2, tabs[index].preview,
-                                             (int)tabs[index].preview_size, SQLITE_STATIC);
-                if (code == SQLITE_OK)
-                    status = yk_step_done(statement);
-                else {
-                    sqlite3_finalize(statement);
-                    status = yk_error_code(code);
-                }
-            }
-        }
-        if (status != YK_OK) {
-            yk_execute(store->db, "ROLLBACK");
-            pthread_mutex_unlock(&store->lock);
-            return status;
-        }
-    }
-    statement = yk_statement(store->db,
-        "INSERT OR REPLACE INTO meta(name, value) VALUES('tabs.selected', ?)",
-        &status);
+    statement = yk_statement(store->db, "DELETE FROM tabs WHERE position >= ?", &status);
     if (statement) {
-        char selected_text[32];
-        snprintf(selected_text, sizeof(selected_text), "%lu",
-                 (unsigned long)selected);
-        sqlite3_bind_text(statement, 1, selected_text, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(statement, 1, (sqlite3_int64)count);
         status = yk_step_done(statement);
     }
+    if (status == YK_OK) {
+        statement = yk_statement(store->db,
+            "DELETE FROM meta WHERE (name GLOB 'tabs.group.*' AND CAST(substr(name,12) AS INTEGER)>=?1)"
+            " OR (name GLOB 'tabs.preview.*' AND CAST(substr(name,14) AS INTEGER)>=?1)", &status);
+        if (statement) {
+            sqlite3_bind_int64(statement, 1, (sqlite3_int64)count);
+            status = yk_step_done(statement);
+        }
+    }
+
+    /* Keep unchanged JPEGs out of the rollback journal, including on old SQLite without UPSERT. */
+    sqlite3_stmt *row = NULL;
+    sqlite3_stmt *put = NULL;
+    sqlite3_stmt *remove = NULL;
+    if (status == YK_OK)
+        row = yk_statement(store->db,
+            "INSERT OR REPLACE INTO tabs(position,url,title) SELECT ?1,?2,?3 WHERE NOT EXISTS "
+            "(SELECT 1 FROM tabs WHERE position=?1 AND url=?2 AND title=?3)", &status);
+    if (status == YK_OK)
+        put = yk_statement(store->db,
+            "INSERT OR REPLACE INTO meta(name,value) SELECT ?1,?2 WHERE NOT EXISTS "
+            "(SELECT 1 FROM meta WHERE name=?1 AND value=?2)", &status);
+    if (status == YK_OK)
+        remove = yk_statement(store->db, "DELETE FROM meta WHERE name=?", &status);
+
+    for (size_t index = 0; status == YK_OK && index < count; ++index) {
+        const yk_tab *tab = &tabs[index];
+        char title[YK_STORE_TITLE_MAX];
+        yk_title_copy(title, tab->title);
+        int code = sqlite3_bind_int64(row, 1, (sqlite3_int64)index);
+        if (code == SQLITE_OK)
+            code = sqlite3_bind_text(row, 2, tab->url, -1, SQLITE_STATIC);
+        if (code == SQLITE_OK)
+            code = sqlite3_bind_text(row, 3, title, -1, SQLITE_TRANSIENT);
+        if (code == SQLITE_OK)
+            code = sqlite3_step(row);
+        sqlite3_reset(row);
+        if (code != SQLITE_DONE) {
+            status = yk_error_code(code);
+            break;
+        }
+        char key[48];
+        snprintf(key, sizeof(key), "tabs.group.%lu", (unsigned long)index);
+        status = yk_tab_meta(put, remove, key, tab->group_id, NULL, 0);
+        if (status == YK_OK) {
+            snprintf(key, sizeof(key), "tabs.preview.%lu", (unsigned long)index);
+            status = yk_tab_meta(put, remove, key, 0, tab->preview,
+                                 tab->url[0] ? tab->preview_size : 0);
+        }
+    }
+    if (status == YK_OK) {
+        int code = sqlite3_bind_text(put, 1, "tabs.selected", -1, SQLITE_STATIC);
+        if (code == SQLITE_OK)
+            code = sqlite3_bind_int64(put, 2, (sqlite3_int64)selected);
+        if (code == SQLITE_OK)
+            code = sqlite3_step(put);
+        if (code != SQLITE_DONE)
+            status = yk_error_code(code);
+    }
+    sqlite3_finalize(remove);
+    sqlite3_finalize(put);
+    sqlite3_finalize(row);
     if (status == YK_OK)
         status = yk_execute(store->db, "COMMIT");
     if (status != YK_OK)
@@ -1361,24 +1384,43 @@ static int yk_contains_ascii(const char *text, const char *query) {
 
 static yk_status yk_suggest_scan(yk_store *store, const char *sql,
                                  const char *query, size_t limit,
-                                 yk_pages *out) {
+                                 yk_pages *out, yk_cancel_check cancelled, void *context) {
     sqlite3_stmt *statement;
     yk_status status;
-    int code;
+    int code = SQLITE_DONE;
+    unsigned scanned = 0;
 
     statement = yk_statement(store->db, sql, &status);
     if (!statement)
         return status;
     while (out->count < limit && (code = sqlite3_step(statement)) == SQLITE_ROW) {
+        if (cancelled && (scanned++ % 32 == 0) && cancelled(context)) {
+            sqlite3_finalize(statement);
+            return YK_ERR_BUSY;
+        }
+        const char *url = (const char *)sqlite3_column_text(statement, 0);
+        int url_bytes = sqlite3_column_bytes(statement, 0);
+        const char *title = (const char *)sqlite3_column_text(statement, 1);
+        int title_bytes = sqlite3_column_bytes(statement, 1);
+        if (!url || url_bytes <= 0 || url_bytes >= YK_STORE_URL_MAX ||
+            memchr(url, 0, (size_t)url_bytes) ||
+            (title && memchr(title, 0, (size_t)title_bytes))) {
+            sqlite3_finalize(statement);
+            return YK_ERR_CORRUPT;
+        }
+        if (title_bytes < YK_STORE_TITLE_MAX &&
+            (!yk_contains_ascii(url, query) && !yk_contains_ascii(title, query)))
+            continue;
+        if (yk_pages_has_url(out, url))
+            continue;
         yk_page page;
         status = yk_page_read(statement, &page, 0, 1, 2, 3);
         if (status != YK_OK) {
             sqlite3_finalize(statement);
             return status;
         }
-        if (yk_pages_has_url(out, page.url) ||
-            !(yk_contains_ascii(page.url, query) ||
-              yk_contains_ascii(page.title, query))) {
+        if (title_bytes >= YK_STORE_TITLE_MAX && !yk_contains_ascii(page.url, query) &&
+            !yk_contains_ascii(page.title, query)) {
             free(page.url);
             free(page.title);
             continue;
@@ -1395,8 +1437,8 @@ static yk_status yk_suggest_scan(yk_store *store, const char *sql,
     return code == SQLITE_ROW || code == SQLITE_DONE ? YK_OK : yk_error_code(code);
 }
 
-yk_status yk_store_suggest(yk_store *store, const char *query, size_t limit,
-                           yk_pages *out) {
+yk_status yk_store_suggest_until(yk_store *store, const char *query, size_t limit,
+                                 yk_pages *out, yk_cancel_check cancelled, void *context) {
     yk_status status;
 
     if (!store || !out)
@@ -1412,15 +1454,20 @@ yk_status yk_store_suggest(yk_store *store, const char *query, size_t limit,
         return YK_ERR_BUSY;
     status = yk_suggest_scan(store,
         "SELECT url, title, added_ms, 0 FROM bookmarks"
-        " ORDER BY added_ms DESC, url ASC", query, limit, out);
+        " ORDER BY added_ms DESC, url ASC", query, limit, out, cancelled, context);
     if (status == YK_OK && out->count < limit) {
         status = yk_suggest_scan(store,
             "SELECT url, title, last_visit_ms, visits FROM history"
             " ORDER BY visits DESC, last_visit_ms DESC, url ASC",
-            query, limit, out);
+            query, limit, out, cancelled, context);
     }
     if (status != YK_OK)
         yk_pages_free(out);
     pthread_mutex_unlock(&store->lock);
     return status;
+}
+
+yk_status yk_store_suggest(yk_store *store, const char *query, size_t limit,
+                           yk_pages *out) {
+    return yk_store_suggest_until(store, query, limit, out, NULL, NULL);
 }

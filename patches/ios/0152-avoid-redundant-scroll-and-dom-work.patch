@@ -1,0 +1,112 @@
+diff --git a/third_party/blink/renderer/core/dom/container_node.cc b/third_party/blink/renderer/core/dom/container_node.cc
+--- a/third_party/blink/renderer/core/dom/container_node.cc
++++ b/third_party/blink/renderer/core/dom/container_node.cc
+@@ -217,6 +217,10 @@
+   if (!new_child.IsContainerNode())
+     return false;
+ 
++  // A detached subtree cannot contain a connected insertion point.
++  if (isConnected() && !new_child.isConnected())
++    return false;
++
+   // an empty element can still contain the parent through a host link
+   if (&new_child != this && new_child.IsElementNode() &&
+       !To<Element>(new_child).HasChildren() && !new_child.GetShadowRoot() &&
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -2933,11 +2933,16 @@
+   // this function if are currently in process of restoring scroll.
+   if (applying_scroll_restoration_logic_)
+     return;
++  auto* annotations = AnnotationAgentContainerImpl::FromIfExists(*this);
++  if (!annotations && !View()->GetFragmentAnchor()) {
++    auto* area = View()->GetScrollableArea();
++    if (!area || !area->HasPendingHistoryRestoreScrollOffset())
++      return;
++  }
+   base::AutoReset<bool> applying_scroll_restoration_logic_scope(
+       &applying_scroll_restoration_logic_, true);
+ 
+-  if (AnnotationAgentContainerImpl* container =
+-          AnnotationAgentContainerImpl::FromIfExists(*this)) {
++  if (auto* container = annotations) {
+     // Check for cleanliness since that'll also account for parsing state.
+     if (container->IsLifecycleCleanForAttachment()) {
+       container->PerformInitialAttachments();
+@@ -2962,7 +2967,8 @@
+   if (!history_item || !history_item->GetViewState())
+     return;
+ 
+-  if (!View()->GetScrollableArea()->HasPendingHistoryRestoreScrollOffset())
++  auto* restore_area = View()->GetScrollableArea();
++  if (!restore_area || !restore_area->HasPendingHistoryRestoreScrollOffset())
+     return;
+ 
+   bool should_restore_scroll = history_item->ScrollRestorationType() !=
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -2834,13 +2834,15 @@
+ 
+     ScrollOffset end_offset(new_left * box->StyleRef().EffectiveZoom(),
+                             scrollable_area->GetScrollOffset().y());
+-    std::unique_ptr<cc::SnapSelectionStrategy> strategy =
+-        cc::SnapSelectionStrategy::CreateForEndPosition(
+-            scrollable_area->ScrollOffsetToPosition(end_offset), true, false);
+-    std::optional<gfx::PointF> snap_point =
+-        scrollable_area->GetSnapPositionAndSetTarget(*strategy);
+-    if (snap_point.has_value()) {
+-      end_offset = scrollable_area->ScrollPositionToOffset(snap_point.value());
++    if (scrollable_area->GetSnapContainerData()) {
++      std::unique_ptr<cc::SnapSelectionStrategy> strategy =
++          cc::SnapSelectionStrategy::CreateForEndPosition(
++              scrollable_area->ScrollOffsetToPosition(end_offset), true, false);
++      std::optional<gfx::PointF> snap_point =
++          scrollable_area->GetSnapPositionAndSetTarget(*strategy);
++      if (snap_point.has_value()) {
++        end_offset = scrollable_area->ScrollPositionToOffset(snap_point.value());
++      }
+     }
+     scrollable_area->SetProgrammaticScrollOffset(
+         end_offset, cc::ScrollSourceType::kAbsoluteScroll,
+@@ -2891,15 +2893,16 @@
+ 
+     ScrollOffset end_offset(scrollable_area->GetScrollOffset().x(),
+                             new_top * box->StyleRef().EffectiveZoom());
+-    std::unique_ptr<cc::SnapSelectionStrategy> strategy =
+-        cc::SnapSelectionStrategy::CreateForEndPosition(
+-            scrollable_area->ScrollOffsetToPosition(end_offset), false, true);
+-    std::optional<gfx::PointF> snap_point =
+-        scrollable_area->GetSnapPositionAndSetTarget(*strategy);
+-    if (snap_point.has_value()) {
+-      end_offset = scrollable_area->ScrollPositionToOffset(snap_point.value());
+-    }
+-
++    if (scrollable_area->GetSnapContainerData()) {
++      std::unique_ptr<cc::SnapSelectionStrategy> strategy =
++          cc::SnapSelectionStrategy::CreateForEndPosition(
++              scrollable_area->ScrollOffsetToPosition(end_offset), false, true);
++      std::optional<gfx::PointF> snap_point =
++          scrollable_area->GetSnapPositionAndSetTarget(*strategy);
++      if (snap_point.has_value()) {
++        end_offset = scrollable_area->ScrollPositionToOffset(snap_point.value());
++      }
++    }
+     scrollable_area->SetProgrammaticScrollOffset(
+         end_offset, cc::ScrollSourceType::kAbsoluteScroll,
+         mojom::blink::ScrollBehavior::kAuto, /*scroll_tracker=*/nullptr);
+diff --git a/content/browser/renderer_host/render_widget_host_view_ios.mm b/content/browser/renderer_host/render_widget_host_view_ios.mm
+--- a/content/browser/renderer_host/render_widget_host_view_ios.mm
++++ b/content/browser/renderer_host/render_widget_host_view_ios.mm
+@@ -962,7 +962,9 @@
+   if (!is_scrolling_ && !IsTesting()) {
+     view_bounds_ = gfx::Rect(frameBounds);
+   }
+-  [ui_view_->view_ setFrame:frameBounds];
++  if (!CGRectEqualToRect([ui_view_->view_ frame], frameBounds)) {
++    [ui_view_->view_ setFrame:frameBounds];
++  }
+ }
+ 
+ void RenderWidgetHostViewIOS::ApplyRootScrollOffsetChanged(

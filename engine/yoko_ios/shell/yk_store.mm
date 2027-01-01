@@ -121,6 +121,7 @@ NSString *StringFromC(const char *text) {
 
 @implementation YKStore {
     yk_store *_store;
+    dispatch_queue_t _writes;
     NSMutableSet *_sessionCertificates;
 }
 
@@ -137,6 +138,7 @@ NSString *StringFromC(const char *text) {
     self = [super init];
     if (!self)
         return nil;
+    _writes = dispatch_queue_create("yoko.store.writes", DISPATCH_QUEUE_SERIAL);
     _sessionCertificates = [[NSMutableSet alloc] init];
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     [defaults registerDefaults:@{
@@ -534,10 +536,32 @@ static NSString *DisabledFeaturePath(YKEngineFeature feature) {
     return PageOperation(add(_store, url.UTF8String, title.UTF8String, NowMilliseconds()));
 }
 
-- (BOOL)setTitle:(NSString *)title forURL:(NSString *)url {
-    if (!_store || ![url length])
-        return NO;
-    return yk_store_history_title(_store, [url UTF8String], [title UTF8String]) == YK_OK;
+- (void)recordURL:(NSString *)url title:(NSString *)title newVisit:(BOOL)visit {
+    if (!_store || !url.length)
+        return;
+    int64_t time = NowMilliseconds();
+    dispatch_async(_writes, ^{
+        @autoreleasepool {
+            if (visit)
+                PageOperation(yk_store_history_add(_store, url.UTF8String, title.UTF8String, time));
+            else
+                PageOperation(yk_store_history_title(_store, url.UTF8String, title.UTF8String));
+        }
+    });
+}
+
+- (void)enqueueTabs:(NSArray *)tabs selected:(NSInteger)selected onFailure:(void (^)(void))failure {
+    dispatch_async(_writes, ^{
+        @autoreleasepool {
+            if (![self saveTabs:tabs selected:selected])
+                dispatch_async(dispatch_get_main_queue(), failure);
+        }
+    });
+}
+
+- (void)flushWrites {
+    // Reads and privacy actions must observe all earlier navigation events.
+    dispatch_sync(_writes, ^{});
 }
 
 - (BOOL)removeURL:(NSString *)url from:(YKPagesMode)mode {
@@ -545,7 +569,9 @@ static NSString *DisabledFeaturePath(YKEngineFeature feature) {
         return NO;
     const char *key = url.UTF8String;
     switch (mode) {
-    case YKPagesHistory: return PageOperation(yk_store_history_remove(_store, key));
+    case YKPagesHistory:
+        [self flushWrites];
+        return PageOperation(yk_store_history_remove(_store, key));
     case YKPagesBookmarks: return PageOperation(yk_store_bookmark_remove(_store, key));
     case YKPagesRecent: return PageOperation(yk_store_closed_remove(_store, key));
     }
@@ -561,6 +587,7 @@ static NSString *DisabledFeaturePath(YKEngineFeature feature) {
     case YKPagesHistory: break;
     default: return NO;
     }
+    [self flushWrites];
     if (!PageOperation(yk_store_history_clear(_store)))
         return NO;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -588,6 +615,7 @@ static NSString *DisabledFeaturePath(YKEngineFeature feature) {
     if (!_store)
         return @[];
     yk_pages pages = {0};
+    [self flushWrites];
     yk_status status = yk_store_history_list(_store, 0, limit, &pages);
     return TakePages(status, &pages);
 }
@@ -596,15 +624,22 @@ static NSString *DisabledFeaturePath(YKEngineFeature feature) {
     if (!_store)
         return @[];
     yk_pages pages = {0};
+    [self flushWrites];
     yk_status status = yk_store_history_most_visited(_store, limit, &pages);
     return TakePages(status, &pages);
 }
 
-- (NSArray<YKPage *> *)suggestionsForQuery:(NSString *)query limit:(NSUInteger)limit {
+- (NSArray<YKPage *> *)suggestionsForQuery:(NSString *)query limit:(NSUInteger)limit
+                                operation:(NSOperation *)operation {
     if (!_store)
         return @[];
     yk_pages pages = {0};
-    yk_status status = yk_store_suggest(_store, query ? [query UTF8String] : "", limit, &pages);
+    [self flushWrites];
+    auto cancelled = [](void *context) -> int { return [(NSOperation *)context isCancelled]; };
+    yk_status status = yk_store_suggest_until(_store, query.UTF8String, limit, &pages,
+                                             cancelled, operation);
+    if (status == YK_ERR_BUSY && operation.cancelled)
+        return @[];
     return TakePages(status, &pages);
 }
 
@@ -700,6 +735,7 @@ static NSString *DisabledFeaturePath(YKEngineFeature feature) {
 - (void)dealloc {
     if (_store)
         yk_store_close(_store);
+    dispatch_release(_writes);
     [_sessionCertificates release];
     [super dealloc];
 }

@@ -1,0 +1,35 @@
+diff --git a/third_party/blink/renderer/platform/media/video_frame_compositor.cc b/third_party/blink/renderer/platform/media/video_frame_compositor.cc
+--- a/third_party/blink/renderer/platform/media/video_frame_compositor.cc
++++ b/third_party/blink/renderer/platform/media/video_frame_compositor.cc
+@@ -15,6 +15,9 @@
+ #include "components/viz/common/frame_sinks/begin_frame_args.h"
+ #include "media/base/media_switches.h"
+ #include "media/base/video_frame.h"
++#if BUILDFLAG(IS_IOS)
++#include "yoko_ios/core/yk_performance.h"
++#endif
+ #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
+ #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+@@ -185,6 +188,10 @@
+   last_presentation_time_ = tick_clock_->NowTicks();
+   last_expected_display_time_ = expected_display_time;
+   ++presentation_counter_;
++#if BUILDFLAG(IS_IOS)
++  if (yoko::measuring.load(std::memory_order_relaxed))
++    yoko::video_frames.fetch_add(1, std::memory_order_relaxed);
++#endif
+ }
+ 
+ void VideoFrameCompositor::PutCurrentFrame() {
+@@ -463,6 +470,10 @@
+   const bool was_background_rendering = is_background_rendering_;
+   if (have_unseen_frame && mode == RenderingMode::kNormal &&
+       !was_background_rendering) {
++#if BUILDFLAG(IS_IOS)
++    if (yoko::measuring.load(std::memory_order_relaxed))
++      yoko::video_drops.fetch_add(1, std::memory_order_relaxed);
++#endif
+     callback_->OnFrameDropped();
+   }
+ 

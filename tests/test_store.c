@@ -9,6 +9,11 @@
 
 static int failures;
 
+static int cancel_search(void *context) {
+    int *calls = context;
+    return ++*calls == 2;
+}
+
 static void expect(int condition, const char *what) {
     if (condition)
         return;
@@ -118,6 +123,9 @@ static void test_lists(void) {
     }
     expect(yk_store_bookmark_add(store, "https://over.example/", "Over", 1) == YK_ERR_LIMIT,
            "a bookmark past the limit is refused");
+    int checks = 0;
+    expect(yk_store_suggest_until(store, "example", 64, &pages, cancel_search, &checks) ==
+               YK_ERR_BUSY && !pages.count && !pages.items, "cancel scan and release partial matches");
     expect_ok(yk_store_suggest(store, "b.example", 10, &pages), "suggest");
     expect(pages.count == 1, "suggestion matches a title or url");
     expect(strcmp(pages.items[0].url, "https://b.example/") == 0, "suggestion url");
@@ -218,7 +226,11 @@ static void test_disk(void) {
                             "WHEN NEW.name GLOB 'tabs.preview.*' "
                             "BEGIN SELECT RAISE(ABORT, 'preview write failed'); END",
                         NULL, NULL, NULL) == SQLITE_OK, "reject the next preview write");
+    expect_ok(yk_store_tabs_save(store, &entry, 1, 0), "skip unchanged preview");
     entry.group_id = 4;
+    unsigned char changed[] = {1, 2, 3};
+    entry.preview = changed;
+    entry.preview_size = sizeof(changed);
     expect(yk_store_tabs_save(store, &entry, 1, 0) != YK_OK, "report preview write failure");
     expect(sqlite3_exec(db, "DROP TRIGGER reject_preview", NULL, NULL, NULL) == SQLITE_OK,
            "allow preview writes again");

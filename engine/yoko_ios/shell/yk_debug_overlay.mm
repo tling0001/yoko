@@ -77,7 +77,10 @@ static NSString *YKCPUUsage(void) {
     yoko::collections.exchange(0, std::memory_order_relaxed);
     for (auto &value : yoko::micros)
         value.exchange(0, std::memory_order_relaxed);
+    yoko::video_frames.exchange(0, std::memory_order_relaxed);
+    yoko::video_drops.exchange(0, std::memory_order_relaxed);
     _start = CACurrentMediaTime();
+    _lastFrame = 0;
     _received = net::activity_monitor::GetBytesReceived();
     _frames = 0;
     _longest = 0;
@@ -88,7 +91,7 @@ static NSString *YKCPUUsage(void) {
 - (void)frame:(CADisplayLink *)link {
     CFTimeInterval now = link.timestamp;
     double elapsed = now - _start;
-    if (_frames)
+    if (_lastFrame)
         _longest = MAX(_longest, now - _lastFrame);
     _lastFrame = now;
     ++_frames;
@@ -105,6 +108,8 @@ static NSString *YKCPUUsage(void) {
     const auto *command = base::CommandLine::ForCurrentProcess();
     unsigned jit = yoko::jit_state.load(std::memory_order_relaxed);
     unsigned gc = yoko::collections.exchange(0, std::memory_order_relaxed);
+    unsigned video = yoko::video_frames.exchange(0, std::memory_order_relaxed);
+    unsigned drops = yoko::video_drops.exchange(0, std::memory_order_relaxed);
     unsigned times[yoko::PhaseCount];
     for (unsigned i = 0; i < yoko::PhaseCount; ++i)
         times[i] = yoko::micros[i].exchange(0, std::memory_order_relaxed);
@@ -115,7 +120,7 @@ static NSString *YKCPUUsage(void) {
     const char *mode = getenv("YOKO_JIT_MODE");
     _stats.text = [NSString stringWithFormat:
         @"iOS %@  %@  %lu cores\n"
-         "FPS %3.0f  max gap %.0f ms\n"
+         "UI FPS %3.0f  max gap %.0f ms\n"
          "CPU %@\n"
          "RSS %@\n"
          "RAM %.0f MB  tabs %lu\n"
@@ -123,7 +128,7 @@ static NSString *YKCPUUsage(void) {
          "GPU %@  JIT %s\n"
          "SP%u ML%u TF%u RE%u\n"
          "GC %u/%.0f CSS %.0f LY %.0f ms\n"
-         "Page %@",
+         "Video %.0f/s drop %u  %@",
         [UIDevice currentDevice].systemVersion, sizeof(void *) == 8 ? @"arm64" : @"armv7",
         (unsigned long)process.processorCount, _frames / elapsed, _longest * 1000,
         YKCPUUsage(), memory, process.physicalMemory / 1048576.0, (unsigned long)browser.tabs.count,
@@ -134,7 +139,7 @@ static NSString *YKCPUUsage(void) {
         yoko::compiled[yoko::TurboFan].load(std::memory_order_relaxed),
         yoko::compiled[yoko::RegExp].load(std::memory_order_relaxed),
         gc, times[yoko::Collection] / 1000.0, times[yoko::Style] / 1000.0,
-        times[yoko::Layout] / 1000.0, load];
+        times[yoko::Layout] / 1000.0, video / elapsed, drops, load];
     _longest = 0;
     _site.text = tab.ntp ? YKText(@"New tab") : [NSURL URLWithString:tab.url ?: @""].host;
     _frames = 0;

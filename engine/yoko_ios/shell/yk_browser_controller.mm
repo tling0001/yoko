@@ -8,6 +8,8 @@
 #include "yoko_ios/core/yk_performance.h"
 #if defined(__arm64__)
 #include "partition_alloc/partition_address_space.h"
+#include "partition_alloc/address_pool_manager.h"
+#include "partition_alloc/address_space_stats.h"
 #endif
 #include "yoko_ios/shell/yk_ad_block.h"
 #include "yoko_ios/shell/yk_browser_parts.h"
@@ -149,6 +151,28 @@ UIButton *IconButton(NSString *name, UIColor *color, id target, SEL action) {
     [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
+
+#if defined(__arm64__)
+class YKPoolSample final : public partition_alloc::AddressSpaceStatsDumper {
+public:
+    void DumpStats(const partition_alloc::AddressSpaceStats *stats) override {
+        size_t pages = stats->regular_pool_stats.largest_available_reservation;
+#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+        if (stats->brp_pool_stats.usage)
+            pages = std::min(pages, stats->brp_pool_stats.largest_available_reservation);
+#endif
+        largestMB = (pages * partition_alloc::internal::kSuperPageSize) >> 20;
+    }
+
+    unsigned largestMB = 0;
+};
+
+unsigned LargestPoolRunMB() {
+    YKPoolSample sample;
+    partition_alloc::internal::AddressPoolManager::GetInstance().DumpStats(&sample);
+    return sample.largestMB;
+}
+#endif
 
 constexpr NSUInteger kPreviewLimit = 12;
 
@@ -316,8 +340,7 @@ public:
             !handle->IsErrorPage() && handle->GetURL().SchemeIsHTTPOrHTTPS()) {
             NSString *url = SysUTF8ToNSString(handle->GetURL().spec());
             NSString *title = SysUTF16ToNSString(web_contents()->GetTitle());
-            if (![[YKStore shared] saveURL:url title:title inList:YKPagesHistory])
-                LOG(WARNING) << "yoko: history write failed";
+            [[YKStore shared] recordURL:url title:title newVisit:YES];
         }
         Changed();
     }
@@ -386,8 +409,9 @@ public:
         (void)entry;
         if (!tab_.withoutHistory && web_contents() && web_contents()->GetLastCommittedURL().SchemeIsHTTPOrHTTPS()) {
             [[YKStore shared]
-                setTitle:SysUTF16ToNSString(web_contents()->GetTitle())
-                 forURL:SysUTF8ToNSString(web_contents()->GetLastCommittedURL().spec())];
+                recordURL:SysUTF8ToNSString(web_contents()->GetLastCommittedURL().spec())
+                    title:SysUTF16ToNSString(web_contents()->GetTitle())
+                 newVisit:NO];
         }
         Changed();
     }
@@ -1175,7 +1199,7 @@ static double LaunchSpring(double seconds) {
 - (void)loadURL:(const GURL &)url;
 - (void)tabsChanged;
 - (void)saveTabsSoon;
-- (void)saveTabsNow;
+- (void)saveTabsImmediately:(BOOL)immediate;
 - (void)restoreTabs;
 - (void)discardIfNeeded;
 - (void)applyFullscreen;
@@ -1246,8 +1270,10 @@ static double LaunchSpring(double seconds) {
     UIView *_content;
     YKHomeView *_home;
     UIView *_toolbar;
-#if defined(__arm__) && !defined(__arm64__)
     base::RepeatingTimer _memoryTimer;
+#if defined(__arm64__)
+    yk_pool_level _poolPressure;
+#else
     unsigned _lastReclaimMB;
 #endif
     BOOL _wide;
@@ -1274,6 +1300,7 @@ static double LaunchSpring(double seconds) {
     BOOL _keepSuggestions;
     UITableView *_suggestions;
     NSOperationQueue *_suggestionQueue;
+    NSOperationQueue *_previewQueue;
     NSUInteger _suggestionRequest;
     NSArray *_suggestionPages;
     NSString *_suggestionText;
@@ -1392,6 +1419,8 @@ static BOOL useHostWindow;
     [_window release];
     [_suggestionQueue cancelAllOperations];
     [_suggestionQueue release];
+    [_previewQueue cancelAllOperations];
+    [_previewQueue release];
     [_suggestionPages release];
     [_suggestionText release];
     [_pendingCommand release];
@@ -1466,6 +1495,7 @@ static BOOL useHostWindow;
 }
 
 - (void)releaseTabPreviews {
+    [_previewQueue cancelAllOperations];
     for (YKTab *tab in _tabs) {
         tab.previewRequest = 0;
         if (tab.preview) {
@@ -1475,8 +1505,28 @@ static BOOL useHostWindow;
     }
 }
 
-#if defined(__arm__) && !defined(__arm64__)
 - (void)checkAddressSpace {
+#if defined(__arm64__)
+    unsigned largest = LargestPoolRunMB();
+    auto level = yk_pool_pressure(largest, _poolPressure);
+    if (level == _poolPressure)
+        return;
+    auto previous = _poolPressure;
+    _poolPressure = level;
+    if (level == YK_POOL_NORMAL) {
+        base::MemoryPressureListener::NotifyMemoryPressure(base::MEMORY_PRESSURE_LEVEL_NONE);
+        return;
+    }
+    if (level < previous)
+        return;
+    LOG(WARNING) << "yoko: largest free pool run " << largest << " MiB";
+    [self releaseTabPreviews];
+    if (level == YK_POOL_CRITICAL)
+        [self discardBackgroundTabs];
+    base::MemoryPressureListener::NotifyMemoryPressure(
+        level == YK_POOL_CRITICAL ? base::MEMORY_PRESSURE_LEVEL_CRITICAL
+                                  : base::MEMORY_PRESSURE_LEVEL_MODERATE);
+#else
     unsigned used = yoko::VirtualMemoryMB();
     if (!used)
         return;
@@ -1499,8 +1549,8 @@ static BOOL useHostWindow;
         if (!_lastReclaimMB)
             base::MemoryPressureListener::NotifyMemoryPressure(base::MEMORY_PRESSURE_LEVEL_NONE);
     }
-}
 #endif
+}
 
 - (void)didReceiveMemoryWarning {
     [super didReceiveMemoryWarning];
@@ -2279,7 +2329,6 @@ static BOOL useHostWindow;
     if (!_selected)
         return;
     YKTab *tab = _selected;
-#if defined(__arm__) && !defined(__arm64__)
     if (tab.ntp || !tab.shell) {
         _memoryTimer.Stop();
     } else if (!_memoryTimer.IsRunning() && !_backgrounded) {
@@ -2287,7 +2336,6 @@ static BOOL useHostWindow;
             [[YKBrowserController sharedController] checkAddressSpace];
         }));
     }
-#endif
     if (tab.ntp) {
         if (tab.shell) {
             UIView *page = ViewForShell(tab.shell);
@@ -3042,9 +3090,11 @@ static BOOL useHostWindow;
     }
     NSString *query = _suggestionText;
     YKStore *store = [YKStore shared];
-    [_suggestionQueue addOperationWithBlock:^{
+    NSBlockOperation *operation = [[[NSBlockOperation alloc] init] autorelease];
+    __unsafe_unretained NSBlockOperation *running = operation;
+    [operation addExecutionBlock:^{
         @autoreleasepool {
-            NSArray *pages = query.length ? [store suggestionsForQuery:query limit:16]
+            NSArray *pages = query.length ? [store suggestionsForQuery:query limit:16 operation:running]
                                           : [store latestVisits:32];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (request != _suggestionRequest || !_editing || _selected.withoutHistory)
@@ -3055,6 +3105,7 @@ static BOOL useHostWindow;
             });
         }
     }];
+    [_suggestionQueue addOperation:operation];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -3283,12 +3334,13 @@ static BOOL useHostWindow;
     _savePending = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
-                       _savePending = NO;
-                       [self saveTabsNow];
+                       if (_savePending)
+                           [self saveTabsImmediately:NO];
                    });
 }
 
-- (void)saveTabsNow {
+- (void)saveTabsImmediately:(BOOL)immediate {
+    _savePending = NO;
     if (!_restored)
         return;
     NSMutableArray *entries = [NSMutableArray arrayWithCapacity:[_tabs count]];
@@ -3310,12 +3362,19 @@ static BOOL useHostWindow;
         }];
     }
     YKStore *store = [YKStore shared];
-    if (![store saveTabs:entries selected:(NSInteger)selected]) {
+    void (^failure)(void) = ^{
         LOG(WARNING) << "yoko: tabs could not be saved";
         if (!_saveFailureShown) {
             _saveFailureShown = YES;
             [self showNotice:YKText(@"The tabs could not be saved")];
         }
+    };
+    if (immediate) {
+        [store flushWrites];
+        if (![store saveTabs:entries selected:(NSInteger)selected])
+            failure();
+    } else {
+        [store enqueueTabs:entries selected:(NSInteger)selected onFailure:failure];
     }
 }
 
@@ -3387,9 +3446,7 @@ static BOOL useHostWindow;
     [self endAddressEditing];
     ++_suggestionRequest;
     [_suggestionQueue cancelAllOperations];
-#if defined(__arm__) && !defined(__arm64__)
     _memoryTimer.Stop();
-#endif
     if ((_selected.withoutHistory || _grid.superview) && !_privacyCover) {
         _privacyCover = [[[UIView alloc] initWithFrame:_window.bounds] autorelease];
         _privacyCover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -3398,10 +3455,29 @@ static BOOL useHostWindow;
     }
     [[YKStore shared] markRunStable];
     if (_restored)
-        [self saveTabsNow];
+        [self saveTabsImmediately:YES];
     if (_selected.shell && !_selected.ntp)
         _selected.shell->web_contents()->WasHidden();
     [self releaseTabPreviews];
+#if defined(__arm64__)
+    if (!_selected.withoutHistory && _poolPressure == YK_POOL_NORMAL &&
+        yk_keep_recent_page([NSProcessInfo processInfo].physicalMemory,
+                            partition_alloc::internal::PartitionAddressSpace::CorePoolSize() >> 20,
+                            LargestPoolRunMB())) {
+        YKTab *recent = nil;
+        for (YKTab *tab in _tabs) {
+            if (tab == _selected || !tab.shell || tab.ntp || tab.withoutHistory || tab.loading ||
+                !tab.shell->web_contents() || tab.shell->web_contents()->IsCurrentlyAudible())
+                continue;
+            if (!recent || tab.lastShown > recent.lastShown)
+                recent = tab;
+        }
+        if (recent) {
+            [self discardBackgroundTabsExcept:recent];
+            return;
+        }
+    }
+#endif
     [self discardBackgroundTabs];
 }
 
@@ -3428,13 +3504,16 @@ static BOOL useHostWindow;
 }
 
 - (void)discardBackgroundTabs {
+    [self discardBackgroundTabsExcept:nil];
+}
+
+- (void)discardBackgroundTabsExcept:(YKTab *)recent {
     for (YKTab *tab in [[_tabs copy] autorelease]) {
-        if (tab != _selected && tab.shell) {
+        if (tab != _selected && tab != recent && tab.shell) {
             tab.fullscreen = NO;
             [self closePageOf:tab];
         }
     }
-    [self saveTabsSoon];
 }
 
 - (void)discardIfNeeded {
@@ -3788,19 +3867,36 @@ static BOOL useHostWindow;
     LOG(INFO) << "yoko: tab preview " << image.size.width << "x" << image.size.height;
     target.preview = image;
     if (!target.withoutHistory && !target.ntp && !target.loading) {
-        NSData *jpeg = UIImageJPEGRepresentation(image, 0.72);
-        if (jpeg.length && jpeg.length <= YK_STORE_PREVIEW_MAX) {
-            target.previewData = jpeg;
-            [self saveTabsSoon];
-        } else {
-            LOG(WARNING) << "yoko: could not cache tab preview";
+        if (!_previewQueue) {
+            _previewQueue = [[NSOperationQueue alloc] init];
+            _previewQueue.maxConcurrentOperationCount = 1;
         }
+        [_previewQueue addOperationWithBlock:^{
+            @autoreleasepool {
+                NSData *jpeg = UIImageJPEGRepresentation(image, 0.72);
+                if (!jpeg.length || jpeg.length > YK_STORE_PREVIEW_MAX) {
+                    LOG(WARNING) << "yoko: could not cache tab preview";
+                    return;
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    // Navigation and privacy cleanup invalidate the source image.
+                    if (target.preview != image || target.withoutHistory ||
+                        target.ntp || target.loading || ![_tabs containsObject:target])
+                        return;
+                    target.previewData = jpeg;
+                    [self saveTabsSoon];
+                });
+            }
+        }];
     }
     [_grid updatePreviewForTab:target];
 }
 
 - (void)capturePreview {
-#if defined(__arm__) && !defined(__arm64__)
+#if defined(__arm64__)
+    if (yk_pool_pressure(LargestPoolRunMB(), _poolPressure) != YK_POOL_NORMAL)
+        return;
+#else
     // CopyFromSurface needs a temporary full-resolution texture even for a thumbnail
     if (!yk_allow_preview(yoko::VirtualMemoryMB())) {
         [self checkAddressSpace];
@@ -3849,7 +3945,10 @@ static BOOL useHostWindow;
 }
 
 - (void)restoreTabPreviews {
-#if defined(__arm__) && !defined(__arm64__)
+#if defined(__arm64__)
+    if (yk_pool_pressure(LargestPoolRunMB(), _poolPressure) != YK_POOL_NORMAL)
+        return;
+#else
     if (!yk_allow_preview(yoko::VirtualMemoryMB()))
         return;
 #endif
@@ -3973,7 +4072,7 @@ static BOOL useHostWindow;
         [self releaseTabPreviews];
         for (YKTab *tab in _tabs)
             tab.previewData = nil;
-        [self saveTabsNow];
+        [self saveTabsImmediately:YES];
     }
     if (history) {
         [store clearPagesIn:YKPagesHistory];

@@ -1,0 +1,71 @@
+diff --git a/media/gpu/mac/video_toolbox_frame_converter.cc b/media/gpu/mac/video_toolbox_frame_converter.cc
+--- a/media/gpu/mac/video_toolbox_frame_converter.cc
++++ b/media/gpu/mac/video_toolbox_frame_converter.cc
+@@ -10,6 +10,7 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
++#include "base/system/sys_info.h"
+ #include "base/task/bind_post_task.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "gpu/GLES2/gl2extchromium.h"
+@@ -197,10 +198,7 @@
+     std::move(output_cb).Run(nullptr, std::move(metadata));
+     return;
+   }
+-  gfx::GpuMemoryBufferHandle handle(
+-      gfx::ScopedIOSurface(surface, base::scoped_policy::RETAIN));
+-
+-  OSType pixel_format = IOSurfaceGetPixelFormat(handle.io_surface().get());
++  OSType pixel_format = IOSurfaceGetPixelFormat(surface);
+   std::optional<viz::SharedImageFormat> format =
+       PixelFormatToImageFormat(pixel_format);
+   if (!format) {
+@@ -240,7 +238,7 @@
+ 
+   // Extract IOSurface webgpu compatible attribute before image is moved.
+   const bool is_webgpu_compatible =
+-      gfx::IOSurfaceIsWebGPUCompatible(CVPixelBufferGetIOSurface(image.get()));
++      gfx::IOSurfaceIsWebGPUCompatible(surface);
+   gpu::SharedImageUsageSet shared_image_usage = kSharedImageUsage;
+   if (is_webgpu_compatible &&
+       base::FeatureList::IsEnabled(
+@@ -281,6 +279,8 @@
+   }
+ #endif
+   if (!shared_image) {
++    gfx::GpuMemoryBufferHandle handle(
++        gfx::ScopedIOSurface(surface, base::scoped_policy::RETAIN));
+     shared_image = shared_image_interface->CreateSharedImage(description, std::move(handle));
+     if (shared_image) {
+       ready = shared_image->creation_sync_token();
+@@ -348,7 +348,9 @@
+           gfx::ScopedIOSurface(CVPixelBufferGetIOSurface(image.get()),
+                                base::scoped_policy::RETAIN),
+           std::move(client_shared_image), sync_token};
+-      next_release_ = (next_release_ + 1) % released_.size();
++      // Keep at most two released surfaces on memory-constrained devices.
++      static const bool low_memory = base::SysInfo::IsLowEndDevice();
++      next_release_ = (next_release_ + 1) % (low_memory ? 2u : released_.size());
+     }
+ #endif
+   }
+diff --git a/media/gpu/mac/video_toolbox_video_decoder.cc b/media/gpu/mac/video_toolbox_video_decoder.cc
+--- a/media/gpu/mac/video_toolbox_video_decoder.cc
++++ b/media/gpu/mac/video_toolbox_video_decoder.cc
+@@ -498,6 +498,15 @@
+ VideoToolboxVideoDecoder::GetSupportedVideoDecoderConfigs(
+     const gpu::GpuDriverBugWorkarounds& gpu_workarounds) {
+   std::vector<SupportedVideoDecoderConfig> supported;
++#if BUILDFLAG(IS_IOS)
++  // EAGL cannot import the decoded planes on iOS 10 and earlier. Let the
++  // decoder selector choose FFmpeg before the first unusable frame arrives.
++  if (__builtin_available(iOS 11.0, *)) {
++    // The EAGL backend can expose IOSurface plane bindings.
++  } else {
++    return supported;
++  }
++#endif
+ 
+ #ifdef ARCH_CPU_X86_FAMILY
+   constexpr gfx::Size kMinSize(16, 16);
