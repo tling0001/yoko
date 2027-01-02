@@ -55,6 +55,9 @@ meow build yoko-armv7-ipa
   `icudtl.dat`, the optional V8 snapshot, the strings, the icons, the launch
   images and the glyphs into a `Yoko.app`, then sign the executable with
   `ldid` and `app/entitlements.plist`.
+  The universal IPA keeps the armv7 bundle's iOS 5 minimum and adds launch
+  images for newer notched iPhones; the arm64-only bundle uses its launch
+  storyboard.
 
 `meow build yoko-armv7-ipa` and `meow build yoko-arm64-ipa` write the two ipas.
 `meow build yoko-armv7` and `meow build yoko-arm64` write the deb packages.
