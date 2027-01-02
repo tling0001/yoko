@@ -41,7 +41,7 @@ out = "build/pictures/foxium"
 preset = "ios"
 sizes = { "Icon-60.png" = 60 }
 
-# legacy launch images for ios 5 to 9 plus the ipad sizes. the eight
+# launch images keep the ios 5 fallback and add newer iphone and ipad sizes.
 # UILaunchImages entries in Info.plist resolve to files in this set
 [launch.app]
 out = "build/pictures/launch"
@@ -52,6 +52,11 @@ images = [
   { name = "Default-568h@2x.png", width = 320, height = 568, scale = 2 },
   { name = "Default-667h@2x.png", width = 375, height = 667, scale = 2 },
   { name = "Default-736h@3x.png", width = 414, height = 736, scale = 3 },
+  { name = "Default-812h@3x.png", width = 375, height = 812, scale = 3 },
+  { name = "Default-844h@3x.png", width = 390, height = 844, scale = 3 },
+  { name = "Default-896h@2x.png", width = 414, height = 896, scale = 2 },
+  { name = "Default-896h@3x.png", width = 414, height = 896, scale = 3 },
+  { name = "Default-926h@3x.png", width = 428, height = 926, scale = 3 },
   { name = "Default-Portrait.png", width = 768, height = 1024 },
   { name = "Default-Portrait@2x.png", width = 768, height = 1024, scale = 2 },
   { name = "Default-Landscape.png", width = 1024, height = 768 },

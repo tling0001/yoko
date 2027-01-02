@@ -9,14 +9,15 @@ int main(void) {
     assert(yk_classic_available(5));
     assert(yk_classic_available(6));
     assert(yk_classic_available(7));
-    assert(!yk_classic_available(8));
-    assert(!yk_classic_available(15));
+    assert(yk_classic_available(8));
+    assert(yk_classic_available(15));
+    assert(yk_classic_available(26));
     for (int classic = 0; classic <= 1; ++classic) {
         assert(yk_theme_allowed(classic, YKThemeLight));
         assert(yk_theme_allowed(classic, YKThemeDark));
         assert(yk_theme_allowed(classic, YKThemeBlack) == !classic);
         assert(!yk_theme_allowed(classic, -1));
-        assert(!yk_theme_allowed(classic, 3));
+        assert(yk_theme_allowed(classic, YKThemeSystem) == !classic);
     }
 
     for (int wide = 0; wide <= 1; ++wide) {

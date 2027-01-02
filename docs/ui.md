@@ -63,8 +63,8 @@ enabling the overlay also selects informational logging on the next launch. drag
 ## theme and type
 
 settings separates design from colour. modern is the default and offers light,
-dark and black. classic is available on iOS 5 through 7 and offers light and
-dark. later versions show a lock and ignore a saved classic selection.
+dark and black. classic is available on iOS 5 and later and offers light and
+dark.
 each design remembers its own colour. anonymous tabs use the dark theme.
 bars, cards and fields use the palette's surface levels. the interface uses the system font and JetBrains Mono for monospaced text.
 the toolbar glyphs come from the bundled artwork.

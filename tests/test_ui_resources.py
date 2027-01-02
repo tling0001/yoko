@@ -48,10 +48,11 @@ class Resources(unittest.TestCase):
         settings = (shell / "yk_settings.mm").read_text()
         self.assertIn('[YKStore classicAvailable] &&', store)
         self.assertIn('if (classic && ![YKStore classicAvailable])', store)
-        self.assertIn('integerForKey:classic ? @"YKClassicTheme" : @"YKTheme"', store)
+        self.assertIn("id saved = [defaults objectForKey:key];", store)
         self.assertIn('setInteger:value forKey:classic ? @"YKClassicTheme" : @"YKTheme"', store)
         self.assertIn('YKIcon(@"lock"', settings)
-        self.assertIn('store.isClassic ? @[YKText(@"Light"), YKText(@"Dark")]', settings)
+        self.assertIn('choices = store.isClassic', settings)
+        self.assertIn('@[YKText(@"Light"), YKText(@"Dark")]', settings)
         self.assertIn('YKChangeAppearance(self.view, origin', settings)
         self.assertIn('if (YKReducedMotion() || !host.window', settings)
 
@@ -85,11 +86,45 @@ class Resources(unittest.TestCase):
 
     def test_arm64_floor(self):
         self.stage("arm64")
-        self.assertEqual(stage.read_plist(self.bundle / "Info.plist")["MinimumOSVersion"], "7.0")
+        self.assertEqual(stage.read_plist(self.bundle / "Info.plist")["MinimumOSVersion"], "8.0")
+        self.assertNotIn("UILaunchImages", stage.read_plist(self.bundle / "Info.plist"))
 
     def test_armv7_floor(self):
         self.stage()
         self.assertEqual(stage.read_plist(self.bundle / "Info.plist")["MinimumOSVersion"], "5.0")
+
+    def test_modern_iphone_launch_images(self):
+        info = plistlib.loads((ROOT / "app/Info.plist").read_bytes())
+        self.assertEqual(info["MinimumOSVersion"], "5.0")
+        launch_images = {
+            item["UILaunchImageName"]: (
+                item["UILaunchImageMinimumOSVersion"],
+                item["UILaunchImageSize"],
+            )
+            for item in info["UILaunchImages"]
+        }
+        expected = {
+            "Default-812h": ("11.0", "{375, 812}", [("Default-812h@3x.png", 3)]),
+            "Default-896h": (
+                "12.0",
+                "{414, 896}",
+                [("Default-896h@2x.png", 2), ("Default-896h@3x.png", 3)],
+            ),
+            "Default-844h": ("14.0", "{390, 844}", [("Default-844h@3x.png", 3)]),
+            "Default-926h": ("14.0", "{428, 926}", [("Default-926h@3x.png", 3)]),
+        }
+        config = (ROOT / "meow.toml").read_text()
+        for name, (minimum, size, assets) in expected.items():
+            self.assertEqual(launch_images[name], (minimum, size))
+            width, height = (int(part) for part in size.strip("{}").split(","))
+            for asset, scale in assets:
+                dimensions = (width, height, scale)
+                self.assertEqual(stage.LAUNCH[asset], dimensions)
+                self.assertIn(
+                    'name = "%s", width = %d, height = %d, scale = %d'
+                    % (asset, width, height, scale),
+                    config,
+                )
 
     def test_armv7_imports(self):
         with self.assertRaisesRegex(stage.StageError, "MTLCreateSystemDefaultDevice"):
@@ -206,8 +241,8 @@ class Resources(unittest.TestCase):
         search = theme.split("- (void)styleSearchField:", 1)[1].split("- (void)styleField:", 1)[0]
         self.assertIn("field.textColor = _dark ? [UIColor whiteColor] : _text;", search)
         self.assertIn("field.keyboardAppearance = _dark ? UIKeyboardAppearanceAlert : UIKeyboardAppearanceDefault;", search)
-        self.assertIn("button.adjustsImageWhenHighlighted = !_classic;", search)
-        self.assertIn("setTitleColor:_classic ? _text : _secondaryText", search)
+        self.assertIn("button.adjustsImageWhenHighlighted = NO;", search)
+        self.assertIn("UIColor *titleColor = _classic ? _text : _secondaryText;", search)
         self.assertNotIn('YKClassicIcon(@"search", [UIColor whiteColor], YES)', (shell / "yk_settings.mm").read_text())
 
     def test_classic_address_bar(self):

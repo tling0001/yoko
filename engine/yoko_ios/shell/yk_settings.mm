@@ -943,7 +943,7 @@ static void YKChangeAppearance(UIView *host, CGPoint center, void (^apply)(void)
             id classic = YKText(@"Classic");
             if (![YKStore classicAvailable])
                 classic = @{@"title": classic, @"image": YKIcon(@"lock", self.theme.secondaryText) ?: [NSNull null],
-                            @"hint": YKText(@"Classic design is available on iOS 5 to 7.")};
+                            @"hint": YKText(@"Classic design is available on iOS 5 and later.")};
             choices = @[YKText(@"Modern"), classic];
             selected = store.isClassic ? 1 : 0;
         } else if ([key isEqualToString:@"theme"]) {
@@ -973,7 +973,7 @@ static void YKChangeAppearance(UIView *host, CGPoint center, void (^apply)(void)
                 BOOL design = [key isEqualToString:@"design"];
                 if (design && value == 1 && ![YKStore classicAvailable]) {
                     [YKPopup showIn:self.navigationController.view theme:self.theme title:YKText(@"Classic")
-                        message:YKText(@"Classic design is available on iOS 5 to 7.") actions:@[]
+                        message:YKText(@"Classic design is available on iOS 5 and later.") actions:@[]
                         selected:-1 destructive:NO completion:nil];
                     return;
                 }
