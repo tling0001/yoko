@@ -9,7 +9,7 @@ typedef enum {
 } YKThemeStyle;
 
 static inline int yk_classic_available(long major) {
-    return major >= 5 && major <= 7;
+    return major >= 5;
 }
 
 static inline int yk_theme_allowed(int classic, long value) {

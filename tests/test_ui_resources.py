@@ -48,10 +48,11 @@ class Resources(unittest.TestCase):
         settings = (shell / "yk_settings.mm").read_text()
         self.assertIn('[YKStore classicAvailable] &&', store)
         self.assertIn('if (classic && ![YKStore classicAvailable])', store)
-        self.assertIn('integerForKey:classic ? @"YKClassicTheme" : @"YKTheme"', store)
+        self.assertIn("id saved = [defaults objectForKey:key];", store)
         self.assertIn('setInteger:value forKey:classic ? @"YKClassicTheme" : @"YKTheme"', store)
         self.assertIn('YKIcon(@"lock"', settings)
-        self.assertIn('store.isClassic ? @[YKText(@"Light"), YKText(@"Dark")]', settings)
+        self.assertIn('choices = store.isClassic', settings)
+        self.assertIn('@[YKText(@"Light"), YKText(@"Dark")]', settings)
         self.assertIn('YKChangeAppearance(self.view, origin', settings)
         self.assertIn('if (YKReducedMotion() || !host.window', settings)
 

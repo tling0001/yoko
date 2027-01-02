@@ -10,7 +10,7 @@
 "Design" = "デザイン";
 "Modern" = "モダン";
 "Classic" = "クラシック";
-"Classic design is available on iOS 5 to 7." = "クラシックは iOS 5〜7 で利用できます。";
+"Classic design is available on iOS 5 and later." = "クラシックデザインは iOS 5 以降で利用できます。";
 "Appearance" = "外観";
 "Back to safety" = "安全なページに戻る";
 "Basics" = "基本";
